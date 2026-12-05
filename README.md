@@ -3,13 +3,7 @@ Quest 3/3s exploit based on CVE-2026-98260 Developed by the Rootbeer group
 
 # PATCHED ON LATEST 2.10!, However works on most 2.10 versions.
 
-Known working:
-November 28 and older.
-Including:
-V2.10
-V2.9
-V2.7 (Possibly)
-Unknown if it can go on older versions.
+# HEADER, THIS EXPLOIT WORKS ON INCREMENTAL 53145330026600520 FOR QUEST 3, AND 4183210015200610 FOR QUEST 3S. ANYTHING ABOVE IS PATCHED AND CAN NOT BE ROOTED UNLESS YOU PAID FOR ROOTBEER-Valkyrie, WHICH MAY WORK ON LATEST VERSIONS.
 
 
 ## Credits:
