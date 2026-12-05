@@ -223,7 +223,8 @@ src/            development harnesses (atest, ctest, trace probes, ...)
 
 ## Credits
 
-- **Rootbeer group:** No Signal, Eclipse, Jammantech, boytt8
+- **Rootbeer group:** No Signal (Founder), Eclipse (for making the repos), Jammantech,(Making lantern) boytt8
+(Existing)
 - `woshigenm/CVE-2026-98260` — original POSIX CPU-timer UAF chain
   (`reference/poc.c`, `reference/uid0.c`, MIT)
 - `YuKongA`/`yukonga` — kbuild profiling and tracefs event-probing approach
