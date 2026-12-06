@@ -262,11 +262,26 @@ partition.
 | `tools/submount.c` | tmpfs `/system/bin` mirror + inode-bound `su` (`build`/`buildonly`/`rollback`) |
 | `tools/asuid.c` | drop to an app UID and exec a command |
 | `tools/fixdir.c` | chmod `/data/local/tmp` via temporary `fsuid=2000` |
+| `tools/rb_daemon.c` | uid-0 AF_UNIX command daemon (fallback when Magisk cannot run; peer-checked uid 0/2000) |
+| `tools/rb_su.c` | client for `rb_daemon` (`-c` compatible; stdout/stderr + exit status) |
 | `scripts/session.sh` | one-shot: payload + mirror + namespace verification |
 | `scripts/verify.sh` | read-only status check (su, inodes, partitions, app UIDs) |
 | `magisk/singularity_magisk.sh` | Magisk payload, DB self-heal, `mnt_ns=0`, partition guard |
 | `build.sh`, `build.ps1` | build exploit + helpers with the NDK |
 | `README.md` | user-facing writeup and usage |
+
+## Universality on a clean headset
+
+- `/data/adb` is not guaranteed to exist. The root shell has `CAP_SETUID`
+  (bit 7) but the normal plant clears the rb_node colour bits, so
+  `CAP_CHOWN`/`CAP_DAC_OVERRIDE` (bits 0/1) are absent. `session.sh`
+  therefore creates `/data/adb` as the `/data` owner (uid 1000) with mode
+  `0773`, after which the uid-0 payload creates root-owned children inside it.
+- If Magisk still cannot bootstrap, `rb_daemon` exposes a peer-checked
+  (`SO_PEERCRED`, uid 0/2000) command socket at
+  `/data/local/tmp/rootbeer_daemon.sock`; `rb_su` is the `su -c`-compatible
+  client. It is a last-resort backend, not a replacement for Magisk's
+  per-app prompt UI.
 | `STATUS.md` | this verification record |
 | `reference/` | upstream `poc.c`, `uid0.c`, `exp.c`, `trace_ids.h` |
 | `src/` | development harnesses (`atest`, `ctest`, ...) kept for reference |

@@ -22,5 +22,14 @@ if ($LASTEXITCODE -ne 0) { throw "submount build failed" }
 if ($LASTEXITCODE -ne 0) { throw "asuid build failed" }
 & $cc @common tools/fixdir.c -o bin/fixdir
 if ($LASTEXITCODE -ne 0) { throw "fixdir build failed" }
+& $cc @common tools/rb_daemon.c -o bin/rb_daemon
+if ($LASTEXITCODE -ne 0) { throw "rb_daemon build failed" }
+& $cc @common tools/rb_su.c -o bin/rb_su
+if ($LASTEXITCODE -ne 0) { throw "rb_su build failed" }
 
-Write-Host "built: bin/timer bin/submount bin/asuid bin/fixdir"
+$shim = @("--target=aarch64-linux-android34", "--sysroot=$sysroot", "-shared", "-fPIC",
+          "-nostdlib", "-fno-stack-protector", "-O2", "-Wall")
+& $cc @shim tools/librootbeer_su.c -o bin/librootbeer_su.so
+if ($LASTEXITCODE -ne 0) { throw "librootbeer_su build failed" }
+
+Write-Host "built: bin/timer bin/submount bin/asuid bin/fixdir bin/rb_daemon bin/rb_su bin/librootbeer_su.so"

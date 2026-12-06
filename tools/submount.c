@@ -28,6 +28,46 @@ static int count_entries(const char *p)
     return n;
 }
 
+/* Bind src onto clone/name, unless the live /system/bin clone already has it
+ * (which happens when Magisk's own module overlay mounted successfully). */
+static int bind_extra(const char *clone, const char *name, const char *src, int *added)
+{
+    char dst[512];
+    struct stat st;
+    snprintf(dst, sizeof(dst), "%s/%s", clone, name);
+    if (lstat(dst, &st) == 0)
+        return 0;
+
+    int fd = open(dst, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0700);
+    if (fd < 0) {
+        fprintf(stderr, "create %s: %s\n", dst, strerror(errno));
+        return 1;
+    }
+    close(fd);
+    if (mount(src, dst, NULL, MS_BIND, NULL) != 0) {
+        fprintf(stderr, "bind %s -> %s: %s\n", src, dst, strerror(errno));
+        unlink(dst);
+        return 1;
+    }
+    (*added)++;
+    return 0;
+}
+
+static int link_extra(const char *clone, const char *name, const char *target, int *added)
+{
+    char dst[512];
+    struct stat st;
+    snprintf(dst, sizeof(dst), "%s/%s", clone, name);
+    if (lstat(dst, &st) == 0)
+        return 0;
+    if (symlink(target, dst) != 0) {
+        fprintf(stderr, "symlink %s -> %s: %s\n", dst, target, strerror(errno));
+        return 1;
+    }
+    (*added)++;
+    return 0;
+}
+
 static int build(const char *clone, const char *magisk, int do_mount)
 {
     umount2(clone, MNT_DETACH);
@@ -115,8 +155,12 @@ static int build(const char *clone, const char *magisk, int do_mount)
         return 2;
     }
 
+    struct stat st;
     char su[512];
     snprintf(su, sizeof(su), "%s/su", clone);
+    int added = 0;
+    int su_present = (lstat(su, &st) == 0);
+
     /* Bind the exact magisk64 inode as su so the daemon's is_client()
      * check (same st_dev/st_ino as its own exe) accepts non-root callers. */
     unlink(su);
@@ -132,6 +176,39 @@ static int build(const char *clone, const char *magisk, int do_mount)
         fprintf(stderr, "ABORT: could not bind su: %s\n", strerror(errno));
         return 3;
     }
+    if (!su_present)
+        added++;
+
+    /* Magisk normally injects its CLI and applets into PATH as part of its
+     * /system overlay. If that overlay is unavailable (the exploit lacks
+     * CAP_DAC_OVERRIDE / CAP_MAC_ADMIN), the manager sees /system/bin/su but
+     * no /system/bin/magisk and reports "a su binary not from Magisk", and
+     * `magisk -v` fails so the whole manager UI thinks Magisk is missing.
+     * Mirror Magisk's own injection here as a guaranteed fallback. */
+    if (bind_extra(clone, "magisk", magisk, &added) != 0)
+        return 3;
+    {
+        char mpol[512];
+        const char *slash = strrchr(magisk, '/');
+        mpol[0] = 0;
+        if (slash) {
+            size_t dlen = (size_t)(slash - magisk);
+            if (dlen + sizeof("/magiskpolicy") < sizeof(mpol)) {
+                memcpy(mpol, magisk, dlen);
+                strcpy(mpol + dlen, "/magiskpolicy");
+            }
+        } else {
+            strcpy(mpol, "magiskpolicy");
+        }
+        struct stat pst;
+        if (mpol[0] && lstat(mpol, &pst) == 0 &&
+            bind_extra(clone, "magiskpolicy", mpol, &added) != 0)
+            return 3;
+    }
+    if (link_extra(clone, "resetprop", "./magisk", &added) != 0)
+        return 3;
+    if (link_extra(clone, "supolicy", "./magiskpolicy", &added) != 0)
+        return 3;
 
     /* Label the mirror root like a system dir (best effort). */
     {
@@ -140,8 +217,7 @@ static int build(const char *clone, const char *magisk, int do_mount)
             fprintf(stderr, "note: label clone root: %s\n", strerror(errno));
     }
 
-    struct stat st;
-    const char *checks[] = { "sh", "toybox", "app_process", "bootstrap/linker64", "su" };
+    const char *checks[] = { "sh", "toybox", "app_process", "bootstrap/linker64", "su", "magisk" };
     for (unsigned i = 0; i < sizeof(checks) / sizeof(checks[0]); i++) {
         char p[512];
         snprintf(p, sizeof(p), "%s/%s", clone, checks[i]);
@@ -180,9 +256,9 @@ static int build(const char *clone, const char *magisk, int do_mount)
         umount2(SRCBIN, MNT_DETACH);
         return 8;
     }
-    if (cnt != total + 1) {
+    if (cnt != total + added) {
         fprintf(stderr, "POST-CHECK FAILED: %s has %d entries, expected %d; rolling back\n",
-                SRCBIN, cnt, total + 1);
+                SRCBIN, cnt, total + added);
         umount2(SRCBIN, MNT_DETACH);
         return 9;
     }
