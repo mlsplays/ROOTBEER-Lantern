@@ -327,3 +327,40 @@ partition.
   0640 freezes the LEDs, 0666 lets the running scripts cycle them again.
   Note: two writers (the `rainbow` module and an LED app) will fight, so keep
   only one enabled.
+
+## 2026-12-06 Magisk Superuser list seeded with every app
+
+- **Symptom**: opening LiveBoot (uid 10175) produced no su prompt, and
+  Magisk's Superuser tab showed only the 3 apps that already had policy rows.
+- **Root cause**: magiskd prompts by launching the manager and then blocking on
+  a `su_request_<pid>` FIFO for up to 70 s. On this VR headset the prompt never
+  renders (the `am start` lands on `MainActivity`, the request activity is not
+  shown, and the FIFO is never answered), so the app's `su` call times out and
+  retries. Every app without a policy row therefore hangs on its first `su`
+  call. The Superuser *screen* (`SuperuserViewModel`) is a normal 2D panel and
+  works.
+- **Fix**: `session.sh` now seeds Magisk's `policies` table after a successful
+  Magisk backend. It sets the manager and Rootbeer to Allow (`policy=2`) and
+  every other third-party app to Deny (`policy=1`) with a single batched
+  `magisk64 --sqlite` call. Existing rows are preserved (`INSERT OR IGNORE`),
+  so apps the user already allowed/denied are not overwritten.
+- The user grants root from **Magisk → Superuser**, not from Rootbeer. Deny is
+  the safe default because "Ask" is the broken prompt path. Toggling an app to
+  Allow in Magisk takes effect immediately; magiskd re-reads the table per
+  request.
+- Verified on device: 56 policy rows after seeding; `uid=2000` resolves to
+  `com.android.shell` so the Superuser screen does not prune it; the
+  `policies` table has `PRIMARY KEY(uid)`, so `INSERT OR IGNORE` dedupes;
+  `asuid 10175 su -c 'id -u'` returns 0 after Allow.
+- Rootbeer's own **Root apps** screen remains as a convenience (bulk search),
+  but it writes the same table, so both views stay in sync.
+- Verified on device by running the exact seeding block standalone:
+  57 statements, no duplicate rows, 50 Deny + 8 Allow, idempotent on re-run.
+- The old unanswered requests (LiveBoot pid 979/2608/31545/32213) kept magiskd
+  spawning `am start` retries. Restarting magiskd (`kill -9` + `magisk64
+  --daemon`) cleared them; afterwards `ps` shows zero `am.Am` processes, CPU is
+  idle, and `su -c id` still returns uid 0. No reboot needed.
+- Release artifact rebuilt (signed, not debuggable, 10 payload assets):
+  `dist/Rootbeer-1.0-release.apk`
+  SHA-256 `AD1F349117D38EA05E33AB181FD5E4A96B3E2FECB8572FD4703239842660EE80`
+  certificate SHA-256 `91a32341965a65ddf08b11250cc9457c1896a2d950b26c89c383bd4b0c78e00d`.

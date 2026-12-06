@@ -178,6 +178,42 @@ elif [ -x "$DAEMON" ] && [ -x "$RBSU" ]; then
 fi
 echo "root_backend=$FALLBACK"
 
+# --- Magisk Superuser list ---------------------------------------------------
+# The su prompt activity cannot render on this VR headset: it opens as a 1x1
+# panel and the request FIFO blocks, so an unlisted app's su call deadlocks.
+# Seed the Magisk policy table with every user app as Deny instead. Magisk's
+# Superuser screen is a normal 2D panel, so the user can grant root there.
+# Existing rows (allowed apps, the manager, Rootbeer itself) are preserved.
+if [ "$FALLBACK" = magisk ]; then
+  POLICY_SQL=/data/local/tmp/rootbeer_policy.sql
+  : > "$POLICY_SQL"
+  OWN_UID=$(pm list packages -U com.rootbeergroup.rootbeer 2>/dev/null |
+    sed -n 's/.*uid:\([0-9]*\).*/\1/p' | head -n 1)
+  MGR_PKG=$(pm list packages 2>/dev/null | sed -n 's/^package://p' |
+    grep -i magisk | head -n 1)
+  MGR_UID=
+  if [ -n "$MGR_PKG" ]; then
+    MGR_UID=$(pm list packages -U "$MGR_PKG" 2>/dev/null |
+      sed -n 's/.*uid:\([0-9]*\).*/\1/p' | head -n 1)
+  fi
+  # The manager and Rootbeer need root themselves; keep them allowed.
+  for u in "$MGR_UID" "$OWN_UID"; do
+    [ -n "$u" ] &&
+      echo "INSERT OR REPLACE INTO policies(uid,policy,until,logging,notification) VALUES($u,2,0,1,0);" >> "$POLICY_SQL"
+  done
+  SKIP=" 0 1000 2000 $OWN_UID $MGR_UID "
+  pm list packages -3 -U 2>/dev/null | while read -r pkg uidf; do
+    u=${uidf#uid:}
+    case "$u" in ''|*[!0-9]*) continue ;; esac
+    case "$SKIP" in *" $u "*) continue ;; esac
+    echo "INSERT OR IGNORE INTO policies(uid,policy,until,logging,notification) VALUES($u,1,0,1,0);" >> "$POLICY_SQL"
+  done
+  if [ -s "$POLICY_SQL" ]; then
+    /debug_ramdisk/magisk64 --sqlite "$(cat "$POLICY_SQL")" 2>&1
+    echo "magisk_policies=$(/debug_ramdisk/magisk64 --sqlite 'SELECT count(*) FROM policies' 2>/dev/null)"
+  fi
+fi
+
 # --- LED permissions ---------------------------------------------------------
 # /sys/class/leds/{red,green,blue}/brightness is owned by system:system with
 # mode 0640. The exploit lands uid 0 with CAP_SETUID/CAP_SETGID but *not*
