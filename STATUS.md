@@ -1,6 +1,6 @@
 # STATUS — CVE-2026-98260 on Quest 3
 
-Last verified: 2026-12-04 on device `REDACTED`.
+Last verified: 2026-12-05 on device `REDACTED`.
 
 ## Result
 
@@ -76,22 +76,175 @@ write location.
 ```sh
 # build (NDK r27+, API 34)
 aarch64-linux-android34-clang -static -O2 -Wall -pthread -o timer timer_clean.c
+aarch64-linux-android34-clang -static -O2 -o submount tools/submount.c
+aarch64-linux-android34-clang -static -O2 -o asuid    tools/asuid.c
+aarch64-linux-android34-clang -static -O2 -o fixdir   tools/fixdir.c
 
-adb push timer /data/local/tmp/timer
-adb shell chmod 755 /data/local/tmp/timer
+adb push timer submount asuid fixdir /data/local/tmp/
+adb push magisk/singularity_magisk.sh scripts/session.sh /data/local/tmp/
+adb shell chmod 755 /data/local/tmp/timer /data/local/tmp/submount \
+  /data/local/tmp/asuid /data/local/tmp/fixdir \
+  /data/local/tmp/session.sh /data/local/tmp/singularity_magisk.sh
+
 adb shell /data/local/tmp/timer ids      # optional sanity
-adb shell /data/local/tmp/timer verify   # expect uid=0(root)
-adb shell /data/local/tmp/timer shell    # interactive root shell
+adb shell /data/local/tmp/timer verify   # uid 0 (DAC only)
+adb shell /data/local/tmp/timer caps     # uid 0 + CAP_SYS_ADMIN + permissive
+adb shell /data/local/tmp/timer caps run /data/local/tmp/session.sh  # full Magisk
 ```
 
 Expect a few retries: an attempt whose exec succeeds is reaped and retried
 (`comm=exe status=42`). A real plant shows `comm=yexec`, `free_seen=1`,
 `burst hit=1`.
 
+## 2026-12-05 — capability root + Singularity Magisk
+
+- `timer_clean.c caps run <cmd>` now also clears `selinux_state.enforcing`
+  (and restores `initialized`) before waking the child, so the payload runs
+  permissive in the same session. Plain `cred`/`cred4`/`cred8` still skip it.
+- Verified `cred+36` (securebits) cleared and `cap_inheritable`,
+  `cap_permitted`, `cap_ambient` all set to the same slab address
+  (`X = slab_base + 0x1fe7`). Bit 21 gives `CAP_SYS_ADMIN`; tmpfs mount,
+  file create and unmount all succeeded as uid 0.
+- The rb_erase value always has its low two bits cleared, so
+  `CAP_CHOWN`/`CAP_DAC_OVERRIDE` cannot be granted this way. Root-owned
+  paths (`/data/adb`, `/debug_ramdisk`) work; `system`-owned paths (e.g.
+  `/data/system/users/0/...`) remain unwritable by design.
+- Applied `/data/local/tmp/singularity_magisk.sh` (SL_RESTART_ZYGOTE=0) from
+  the capability root: manager `com.singularity.magisk` v30700 installed,
+  `magiskd` up (`1db2ceaf:MAGISK:D`), tmpfs mounted at `/debug_ramdisk`,
+  `magiskpolicy --live --magisk` applied. No partition or `system` writes.
+- That run held one failed-plant zombie, so the exploit parked detached
+  (`setsid`, PPid 1). Do not kill it. A reboot clears it and ends the live
+  Magisk activation (files under `/data/adb` persist).
+
+## 2026-12-05 — Superuser "changes don't stick" root cause
+
+- Symptom: the manager kept showing an old ALLOW for Lethal Ape
+  (`com.SigmaCatStudios.LethalApe`, uid 10150) and would not remember new
+  grants for Root Checker (`com.joeykrim.rootcheck`, uid 10176) or the
+  Singularity app (`com.lumi.singularity`, uid 10175).
+- The daemon log (`/cache/magisk.log`, read as root) showed
+  `sqlite3: attempt to write a readonly database` during `post-fs-data`
+  and `boot-complete`, and `/data/adb/magisk.db` was mode `0000`
+  (`---------- root root`).
+- `magiskd` was launched from the exploit's capability root. On exec the
+  kernel computes `pP' = pBset | pInheritable`; the primitive's target `X`
+  carries `CAP_DAC_READ_SEARCH` (bit 2) but its low two bits are always
+  cleared, so it never carries `CAP_DAC_OVERRIDE` (bit 1). A uid-0 daemon
+  can read the `0000` DB but cannot open it read-write, so every policy
+  write returned `SQLITE_READONLY`. Reads (SELECT) still worked, which is
+  why the stale Lethal Ape row stayed visible and looked "sticky".
+- Manager detection itself is correct: the log shows
+  `su: request from uid=[10162]` followed by `su: waiting child` (silent
+  manager allow), and `/data/user_de/0/com.singularity.magisk` resolves to
+  10162. The `lchown ... EPERM` and `mknod ... EPERM` lines are expected
+  from the reduced bounding set and are non-fatal.
+- Repair: `chmod 600 /data/adb/magisk.db` (and any `-journal`/`-wal`/
+  `-shm`), restart `magiskd` (a root `magisk --sqlite` autostarts it), then
+  write the policies through the daemon's own SQL interface so the change
+  is committed by `magiskd` itself.
+
+## 2026-12-05 — final Superuser verification (after reboot + payload rerun)
+
+Rebooted twice while testing the experimental `rchild` write (see below), then
+re-ran the proven `timer_v12 caps` path and `/data/local/tmp/singularity_magisk.sh`.
+Final on-device state:
+
+```
+getenforce = Permissive
+magiskd pid=6851  Uid=0 0 0 0
+  CapInh/Prm/Eff/Amb = 0xffffff87b76cffe4   (bits 18/19/21, bits 0/1 clear)
+  CapBnd = 0x00000000000000c0
+/data/adb/magisk.db mode 0600
+policies: 10175|2  (com.lumi.singularity)
+          10176|2  (com.joeykrim.rootcheck)
+settings: zygisk=0  mnt_ns=0  bootloop=0
+root-child su        rc=0
+root-child su -M     rc=0
+manager 10162 su     rc=0
+Root Checker 10176   rc=0
+Singularity 10175    rc=0
+```
+
+There is no `10150` (Lethal Ape) row; the stale entry was a DB/UI artifact.
+The manager was force-stopped so it reloads the policy list.
+
+~~Remaining limitation~~ **RESOLVED 2026-12-05 (see "su injection" below):**
+`adb shell su` (uid 2000), the manager and apps all work now. The old failure
+was not a capability problem in the end: the daemon requires the su client's
+`/proc/<pid>/exe` to be the **same dev+inode as magiskd's own executable**
+(`is_client()` in `core/daemon.rs`), and a *copy* of `magisk64` fails that
+check. Binding the exact inode in as `/system/bin/su` fixes all app UIDs.
+
+### `rchild` experiment — rejected
+
+The rb_erase primitive's normal left-only store clears the low two bits of
+`X`, so `CAP_CHOWN`/`CAP_DAC_OVERRIDE` cannot be added. A variant that placed
+the target in the forged node's `rb_right` and used rb_erase's first branch
+(raw `child->__rb_parent_color = pc`) was implemented and tested twice. Both
+runs panicked the kernel immediately after `plant6 burst hit=1`, before the
+child was reaped, and the headset rebooted. `/sys/fs/pstore` was empty after
+reboot, so no oops text was available. The mode is now refused in
+`timer_clean.c` (`rchild`) and the proven left-only build (`timer_v12`) is the
+one to use. Do not retry it without a way to keep `rb_leftmost` valid.
+
+## 2026-12-05 — app-UID `su` fixed: bind the magisk64 inode, not a copy
+
+Apps were denied with `Accessed denied` / SIGTRAP rc=133 even with a valid
+ALLOW row. Reading `native/src/core/daemon.rs` showed why: for a non-root
+caller, `is_client()` requires `/proc/<pid>/exe` to have the **same st_dev and
+st_ino** as magiskd's own executable. `/system/bin/su` was a *copy*, so it was
+rejected before the policy DB was consulted.
+
+Fix (runtime only, no partition writes):
+
+1. Build a tmpfs mirror of `/system/bin` at `/dev/suclone`, recursively
+   bind-mounting each original entry and recreating symlinks (`submount.c`).
+2. Create `/dev/suclone/su` and **bind-mount `/debug_ramdisk/magisk64` onto
+   it**, so it is literally the same inode (`dev=75 ino=2`).
+3. `MS_BIND|MS_REC` the mirror onto `/system/bin` in init's namespace;
+   propagation (`shared:1` -> `master:1`) reaches zygote and every running
+   app namespace.
+
+Verified after the fix:
+
+```
+magiskd_exe /debug_ramdisk/magisk64  dev=75 ino=2
+/system/bin/su                       dev=75 ino=2   regular root:root 0755
+/system/bin entries=401  (original 400 + su)
+init ns:      su --version -> 1db2ceaf:MAGISKSU ; su -c id -> uid=0
+zygote ns:    su -c id -> uid=0
+app ns 10175 (Singularity):   su -c "id -u" -> 0
+app ns 10176 (Root Checker):  su -c "id -u" -> 0
+app ns 10162 (manager):       su -c "id -u" -> 0
+magisk.log:   su: request from uid=[10175] ... rc=0
+Root Checker's exact algorithm (ls -l + reject symlink + require root +
+              su --version) passes in its own namespace.
+```
+
+Rollback: `/debug_ramdisk/su -c "/data/local/tmp/submount rollback /dev/suclone"`
+(unmounts `/system/bin`; a reboot also clears it). The original `/system/bin`
+(dm-14, `ro`) is never written.
+
+## Partition-write guard
+
+`singularity_magisk.sh` now refuses to run if any system partition is mounted
+`rw` (`assert_partitions_ro`). This device is system-as-root, so it checks `/`
+(dm-14) as well as `/system`, `/system_ext`, `/vendor`, `/product`, `/odm`,
+`/oem`, the two dlkms, `/system_dlkm` and the `my_*` partitions. Verified both
+ways: a synthetic `rw` root is rejected, real mounts pass. The only `/system`
+entry the workflow changes is the non-persistent `/system/bin` bind mount.
+`/data/system/...` (PackageManager state) is the data partition, not a system
+partition.
+
 ## Known limitations
 
-- The process runs as uid 0 in `u:r:shell:s0`. It does not get
-  `CAP_DAC_OVERRIDE` or `CAP_SYS_ADMIN`; it is not unrestricted root.
+- `caps run` is uid 0 with `CAP_SYS_ADMIN` (and other address-derived bits),
+  but the primitive's low two bits are always clear, so it has no
+  `CAP_CHOWN`/`CAP_DAC_OVERRIDE`. It is highly privileged but not
+  unrestricted. MagiskSU still works because the su client is the exact
+  `magisk64` inode (see the inode section), and per-app policy rows are seeded
+  through the daemon's SQL interface.
 - `/proc/slabinfo`, slab sysfs, kallsyms, BTF, cmdline, `iomem` and
   `kptr_restrict` are unavailable. Event IDs and geometry are trace-derived.
 - On a failed plant the zombie must not be reaped (that would run the stale
@@ -103,7 +256,16 @@ Expect a few retries: an attempt whose exec succeeds is reaped and retried
 
 | File | Purpose |
 |------|---------|
-| `timer_clean.c` | final single-file exploit |
+| `timer_clean.c` | final single-file exploit (uid 0 + caps + permissive) |
+| `bin/timer` | exact device-verified left-only binary (formerly `timer_v12`) |
+| `bin/submount`, `bin/asuid`, `bin/fixdir` | device-verified runtime helpers |
+| `tools/submount.c` | tmpfs `/system/bin` mirror + inode-bound `su` (`build`/`buildonly`/`rollback`) |
+| `tools/asuid.c` | drop to an app UID and exec a command |
+| `tools/fixdir.c` | chmod `/data/local/tmp` via temporary `fsuid=2000` |
+| `scripts/session.sh` | one-shot: payload + mirror + namespace verification |
+| `scripts/verify.sh` | read-only status check (su, inodes, partitions, app UIDs) |
+| `magisk/singularity_magisk.sh` | Magisk payload, DB self-heal, `mnt_ns=0`, partition guard |
+| `build.sh`, `build.ps1` | build exploit + helpers with the NDK |
 | `README.md` | user-facing writeup and usage |
 | `STATUS.md` | this verification record |
 | `reference/` | upstream `poc.c`, `uid0.c`, `exp.c`, `trace_ids.h` |
