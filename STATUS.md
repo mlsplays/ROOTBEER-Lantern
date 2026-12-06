@@ -306,5 +306,24 @@ partition.
   Zygisk across boots.
 - Release artifact (signed, not debuggable, 10 payload assets):
   `dist/Rootbeer-1.0-release.apk`
-  SHA-256 `F082A495A8B8E3D7D0BCB491A94B6A8DAB933E5FBB5FDA67D4E8048B021525A4`
+  SHA-256 `BB61541E083BDC2969C45978A765D9C3A01650651E8C807755F6439F5E62D141`
   certificate SHA-256 `91a32341965a65ddf08b11250cc9457c1896a2d950b26c89c383bd4b0c78e00d`.
+
+## 2026-12-06 root-apps screen + LED permission fix
+
+- New **Root apps** screen in the app (`ui/AppsScreen.kt`): lists all 68
+  installed user apps with icon, label, package and uid; searchable by name,
+  package or uid; per-app Allow / Ask / Deny writes Magisk's `policies` table
+  through `su -c 'magisk --sqlite ...'`. Verified on device: 68 apps loaded,
+  3 existing policies read, `INSERT OR REPLACE` and `DELETE` round-trip.
+  Reachable from the top bar and from a card on the root screen.
+- **LED fix**: `/sys/class/leds/{red,green,blue}/brightness` is
+  `system:system 0640`. The exploit lands uid 0 with `CAP_SETUID`/`CAP_SETGID`
+  but **not** `CAP_DAC_OVERRIDE` (the plant clears those capability bits), so
+  the Rainbow LED module and Singularity's own `rgb_led.sh` both silently
+  failed every write and the LEDs stayed frozen. `session.sh` now drops to
+  uid 1000 (the file owner) via `/system/bin/su 1000` and sets the three
+  attributes to 0666 after a successful Magisk backend. Verified live:
+  0640 freezes the LEDs, 0666 lets the running scripts cycle them again.
+  Note: two writers (the `rainbow` module and an LED app) will fight, so keep
+  only one enabled.

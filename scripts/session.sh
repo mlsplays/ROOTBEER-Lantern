@@ -2,12 +2,15 @@
 # One-shot root session for the Quest 3 CVE-2026-98260 LPE.
 #
 # What this does, in order:
-#   1. restores tmp permissions so the root child can write its logs
-#   2. runs the Singularity Magisk payload (runtime-only: /data + tmpfs)
-#   3. builds an in-memory bind-mount mirror of /system/bin on a tmpfs and
+#   1. writes its log through files the app pre-created as the shell user, so
+#      logging never depends on the root child's capability set
+#   2. bootstraps /data/adb via CAP_SETUID when a clean device has none
+#   3. runs the Singularity Magisk payload (runtime-only: /data + tmpfs)
+#   4. builds an in-memory bind-mount mirror of /system/bin on a tmpfs and
 #      binds the *exact magisk64 inode* in as `su`, so the daemon's is_client()
 #      check accepts app UIDs
-#   4. verifies su from init, zygote and real app namespaces
+#   5. starts the uid-0 fallback daemon if Magisk cannot run, then verifies su
+#      from init, zygote and real app namespaces
 #
 # It NEVER writes to /system, /system_ext, /vendor, /product, /odm or any
 # block device. The only /system/bin change is a non-persistent bind mount that
@@ -15,15 +18,33 @@
 # is not read-only.
 set -u
 
-# /data/local/tmp is 0771 shell:shell; the root child has no CAP_DAC_OVERRIDE.
-/data/local/tmp/fixdir /data/local/tmp 0777
-
+# /data/local/tmp is 0771 shell:shell.  The app pre-creates the log files as
+# the shell user with mode 0666 (see RootSession.launchAndWatch), so logging
+# must never depend on the root child's capability set: on some devices the
+# exploit lands uid 0 with CapEff=0 and no CAP_DAC_OVERRIDE, and `exec >LOG`
+# would otherwise kill the whole session before it could report anything.
+# Only fall back to the fixdir shim if the app-side preparation was skipped.
 LOG=/data/local/tmp/session.log
+if [ ! -w "$LOG" ]; then
+  /data/local/tmp/fixdir /data/local/tmp 0777 >/dev/null 2>&1 || true
+  [ -w "$LOG" ] || LOG=/debug_ramdisk/rootbeer_session.log
+fi
 exec >"$LOG" 2>&1
 echo "===== session $(date) ====="
 id
 grep -E -e '^Uid' -e '^Cap' /proc/self/status
 echo "enforce=$(cat /sys/fs/selinux/enforce 2>/dev/null)"
+
+# The exploit's normal plant clears the rb_node colour bits, so bit 0
+# (CAP_CHOWN) and bit 1 (CAP_DAC_OVERRIDE) are absent from the exec'd shell.
+# CAP_SETUID/CAP_SETGID (bits 6/7) remain. This is not a failure: Magisk is
+# bootstrapped through the /data owner instead (see below).
+CAPS=$(grep '^CapEff:' /proc/self/status 2>/dev/null | awk '{print $2}')
+echo "capeff=$CAPS"
+if [ -n "$CAPS" ] && [ $((0x$CAPS & 0x2)) -eq 0 ]; then
+  echo "CAPS_LIMITED: CapEff=$CAPS has no CAP_DAC_OVERRIDE (expected);" \
+       "using CAP_SETUID for /data"
+fi
 
 echo "===== partition safety precheck ====="
 for p in /system /system_ext /vendor /product /odm; do
@@ -31,25 +52,69 @@ for p in /system /system_ext /vendor /product /odm; do
   [ -n "$line" ] && echo "$line"
 done
 
+# /data/adb is created by a Magisk install. A clean headset has no such
+# directory, /data is 0771 system:system, and the root shell has CAP_SETUID
+# but not CAP_DAC_OVERRIDE. Create the parent as the /data owner (uid 1000)
+# with mode 0773 so the uid-0 payload can traverse it and create children;
+# Magisk's own chmod 0700 is best-effort (`log_ok()`) and may be skipped.
+if [ ! -d /data/adb ]; then
+  DATA_UID=$(stat -c %u /data 2>/dev/null)
+  [ -n "$DATA_UID" ] || DATA_UID=1000
+  echo "creating /data/adb via asuid $DATA_UID (CAP_SETUID)"
+  if /data/local/tmp/asuid "$DATA_UID" /system/bin/mkdir -m 0773 /data/adb 2>&1; then
+    echo "/data/adb created: $(stat -c '%a %u:%g' /data/adb 2>/dev/null)"
+  else
+    echo "WARNING: could not create /data/adb"
+  fi
+fi
+
 echo "===== payload ====="
+# Load the su-prompt FIFO shim into magiskd (and its helpers). The shim only
+# touches paths containing "su_request_"; everything else passes through.
+SHIM=/data/local/tmp/librootbeer_su.so
+if [ -f "$SHIM" ] && [ -r "$SHIM" ]; then
+  export LD_PRELOAD="$SHIM"
+  echo "su-prompt shim: $SHIM"
+else
+  echo "WARNING: su-prompt shim missing; new su requests may be silently denied"
+fi
 export IONSTACK_APK=/data/local/tmp/singularity-Magisk.apk
 export SL_RESTART_ZYGOTE=0
+# Keep the payload's own stage result so a failure is diagnosable on devices
+# where Magisk cannot bootstrap.
+export IONSTACK_PAYLOAD_RESULT=/data/local/tmp/rootbeer_payload_result
+: > "$IONSTACK_PAYLOAD_RESULT" 2>/dev/null
+chmod 666 "$IONSTACK_PAYLOAD_RESULT" 2>/dev/null
 sh /data/local/tmp/singularity_magisk.sh
-echo "payload_rc=$?"
+PAYLOAD_RC=$?
+echo "payload_rc=$PAYLOAD_RC"
 
 echo "===== state ====="
 echo "enforce=$(cat /sys/fs/selinux/enforce 2>/dev/null)"
 echo "magiskd=$(pidof magiskd)"
 ls -ld /debug_ramdisk /debug_ramdisk/.magisk /debug_ramdisk/magisk64 2>&1
-ZY=$(pidof zygote64)
+# pidof returns every zygote thread/process; nsenter needs exactly one PID.
+ZY=$(pidof zygote64 2>/dev/null | awk '{print $1}')
 echo "zygote64=$ZY"
 
 echo "===== inject /system/bin mirror (in-memory only) ====="
-/data/local/tmp/submount build /dev/suclone /debug_ramdisk/magisk64
-echo "submount_rc=$?"
+if timeout 5 /system/bin/su --version >/dev/null 2>&1; then
+  echo "mirror already active; skipping rebuild"
+  submount_rc=0
+else
+  # Tear down a previous mirror first. A plain umount of /dev/suclone leaves
+  # the nested `su` bind mount behind, which makes the builder abort with
+  # EEXIST and leaves /system/bin unusable. `rollback` detaches the mirror
+  # from /system/bin and restores the real system directory.
+  /data/local/tmp/submount rollback /dev/suclone >/dev/null 2>&1
+  umount -l /dev/suclone 2>/dev/null
+  rm -rf /dev/suclone 2>/dev/null
+  /data/local/tmp/submount build /dev/suclone /debug_ramdisk/magisk64
+  submount_rc=$?
+fi
+echo "submount_rc=$submount_rc"
 ls -l /system/bin/su 2>&1
-/system/bin/su --version 2>&1
-/system/bin/su -c 'id' 2>&1
+timeout 15 /system/bin/su -c 'id' 2>&1
 echo "init_su_rc=$?"
 
 echo "===== verify (zygote ns) ====="
@@ -57,39 +122,103 @@ if [ -n "$ZY" ]; then
   /data/adb/magisk/busybox nsenter -t "$ZY" -m -- sh -c '
     echo "ns=$(readlink /proc/self/ns/mnt)"
     ls -l /system/bin/su 2>&1
-    /system/bin/su --version 2>&1
-    /system/bin/su -c id 2>&1
+    timeout 15 /system/bin/su -c id 2>&1
     echo "zygote_su_rc=$?"
   ' 2>&1
 fi
 
-echo "===== verify as app uids (app ns) ====="
-for pkg in com.joeykrim.rootcheck com.lumi.singularity; do
-  pid=$(pidof "$pkg" 2>/dev/null | awk '{print $1}')
-  [ -n "$pid" ] || { echo "--- $pkg not running ---"; continue; }
-  case "$pkg" in
-    com.joeykrim.rootcheck) uid=10176 ;;
-    com.lumi.singularity)  uid=10175 ;;
-    *) uid=0 ;;
-  esac
-  echo "--- $pkg pid=$pid uid=$uid ---"
-  /data/adb/magisk/busybox nsenter -t "$pid" -m -- /data/local/tmp/asuid "$uid" sh -c '
+echo "===== verify mirror visibility (no su prompt) ====="
+# Universal: use the Rootbeer app itself, which is always installed and running
+# while this session executes. We only check that /system/bin/su is visible in
+# its mount namespace; invoking su here would open a prompt.
+APP_PKG=com.rootbeergroup.rootbeer
+app_pid=$(pidof "$APP_PKG" 2>/dev/null | awk '{print $1}')
+app_uid=$(pm list packages -U "$APP_PKG" 2>/dev/null | tr ' ' '\n' | sed -n 's/^uid://p' | head -n 1)
+echo "app: pkg=$APP_PKG pid=${app_pid:-none} uid=${app_uid:-none}"
+if [ -n "$app_pid" ] && [ -n "$app_uid" ]; then
+  /data/adb/magisk/busybox nsenter -t "$app_pid" -m -- /data/local/tmp/asuid "$app_uid" sh -c '
     id
-    ls -l /system/bin/su
-    su --version
-    su -c id
-    echo "su_rc=$?"
+    ls -l /system/bin/su 2>&1
   ' 2>&1
-done
+fi
 
 echo "===== magisk db ====="
 /debug_ramdisk/magisk64 --sqlite 'SELECT uid,policy,until,logging,notification FROM policies ORDER BY uid' 2>&1
 /debug_ramdisk/magisk64 --sqlite 'SELECT * FROM settings' 2>&1
 
-echo "===== magisk.log tail ====="
-tail -n 60 /cache/magisk.log 2>&1
-
 echo "===== final mounts under /system/bin ====="
 grep ' /system/bin ' /proc/self/mountinfo 2>&1
+
+# --- root backend ------------------------------------------------------------
+# Magisk's su is the preferred backend. When the exploit lands uid 0 without
+# the capabilities Magisk needs, start the uid-0 command daemon so the app can
+# still run root commands instead of failing outright.
+DAEMON=/data/local/tmp/rb_daemon
+RBSU=/data/local/tmp/rb_su
+FALLBACK=none
+if [ -x /system/bin/su ] && timeout 10 /system/bin/su -c 'id -u' 2>/dev/null | grep -qx 0; then
+  FALLBACK=magisk
+elif [ -x "$DAEMON" ] && [ -x "$RBSU" ]; then
+  echo "Magisk su is not usable; starting the uid-0 fallback daemon"
+  setsid "$DAEMON" >/dev/null 2>&1 < /dev/null &
+  i=0
+  while [ "$i" -lt 25 ]; do
+    if "$RBSU" -c 'id -u' 2>/dev/null | grep -qx 0; then
+      FALLBACK=daemon
+      break
+    fi
+    sleep 0.2 2>/dev/null || sleep 1
+    i=$((i + 1))
+  done
+  if [ "$FALLBACK" = daemon ]; then
+    echo "fallback daemon ready at /data/local/tmp/rootbeer_daemon.sock"
+  else
+    echo "WARNING: fallback daemon did not answer"
+  fi
+fi
+echo "root_backend=$FALLBACK"
+
+# --- LED permissions ---------------------------------------------------------
+# /sys/class/leds/{red,green,blue}/brightness is owned by system:system with
+# mode 0640. The exploit lands uid 0 with CAP_SETUID/CAP_SETGID but *not*
+# CAP_DAC_OVERRIDE (the plant clears those capability bits), so root scripts
+# such as the Rainbow LED module or an LED app's own helper cannot write the
+# attributes and the LEDs stay frozen. Drop to uid 1000, which owns the files,
+# and relax the mode. The vendor light HAL keeps its own open fds and is not
+# affected; mode is restored to 0640 by the kernel on the next boot.
+if [ "$FALLBACK" = magisk ]; then
+  for led in red green blue; do
+    /system/bin/su 1000 -c "chmod 666 /sys/class/leds/$led/brightness" 2>/dev/null
+  done
+  echo "led_perm=$(ls -l /sys/class/leds/red/brightness 2>/dev/null | awk '{print $1}')"
+fi
+
+RESULT=/data/local/tmp/rootbeer_result
+mgr=$(pm list packages 2>/dev/null | sed -n 's/^package://p' | grep -i magisk | head -n 1)
+[ -n "$mgr" ] || mgr=missing
+{
+  echo "ROOTBEER_RESULT=1"
+  echo "payload_rc=$PAYLOAD_RC"
+  echo "magiskd=$(pidof magiskd 2>/dev/null | awk '{print $1}')"
+  echo "enforce=$(cat /sys/fs/selinux/enforce 2>/dev/null)"
+  echo "su_path=$(test -e /system/bin/su && echo present || echo missing)"
+  echo "root_backend=$FALLBACK"
+  echo "manager=$mgr"
+} > "$RESULT" 2>/dev/null
+chmod 666 "$RESULT" 2>/dev/null
+echo "result written: $RESULT"
+
+# The exploit clears selinux_state.initialized for ~1-2s while it writes the
+# enforcing flag. The app waits for a settled boot before starting, but if the
+# framework still died during that window, init may have given up restarting
+# zygote while the flag was cleared. The flag is restored now, so recover the
+# UI instead of leaving the headset on a black screen. Do this only at the very
+# end: restarting zygote invalidates the PID used for the mirror checks above.
+if ! pidof system_server >/dev/null 2>&1; then
+  echo "system_server absent after root; restarting zygote to restore the UI"
+  setprop ctl.restart zygote 2>&1
+  echo "zygote restart requested"
+fi
+
 echo SESSION_DONE
-chmod 666 "$LOG" 2>/dev/null
+chmod 666 "$LOG" 2>/dev/null || true

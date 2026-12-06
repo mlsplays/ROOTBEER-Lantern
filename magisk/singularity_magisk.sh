@@ -6,6 +6,18 @@
 
 set -u
 
+# The exploit's root child has no CAP_CHOWN. Magisk's su prompt creates a FIFO
+# and lchown()s it to the manager UID; without CAP_CHOWN that fails and every
+# new request is silently denied. This tiny LD_PRELOAD shim makes only
+# "su_request_*" FIFOs world-readable/writable and passes every other call
+# straight through, so prompts work without patching Magisk or the kernel.
+SHIM=/data/local/tmp/librootbeer_su.so
+if [ -f "$SHIM" ] && [ -r "$SHIM" ]; then
+  export LD_PRELOAD="$SHIM"
+else
+  SHIM=""
+fi
+
 R=${IONSTACK_PAYLOAD_RESULT:-/dev/null}
 # run.sh resolves and pushes the APK (preferring a signed local copy, else
 # downloading the release ON THE HOST) and exports IONSTACK_APK. The download
@@ -96,7 +108,27 @@ mount | grep -q ' /data ' 2>/dev/null || grep -q ' /data ' /proc/mounts 2>/dev/n
 # --- 2. idempotency: already active? -----------------------------------------
 if [ -e "$INTLROOT" ] && pgrep -x magiskd >/dev/null 2>&1; then
   ver=$("$MAGISKTMP/magisk64" -c 2>/dev/null || echo "?")
-  log "already active (magiskd running, magisk tmpfs present); ver=$ver"
+  dpid=$(pgrep -x magiskd | head -n 1)
+  # A daemon started before the shim was pushed cannot answer new prompts.
+  # Restart it once so LD_PRELOAD reaches magiskd; this does not touch the
+  # exploit's parked processes or any mounts.
+  if [ -n "$SHIM" ] && ! grep -q 'librootbeer_su.so' "/proc/$dpid/maps" 2>/dev/null; then
+    log "restarting magiskd so it loads the su-prompt shim"
+    for p in $(pgrep -x magiskd); do kill -9 "$p" 2>/dev/null; done
+    sleep 1
+    "$MAGISKTMP/magisk64" --post-fs-data >/dev/null 2>&1
+    sleep 1
+    dpid=$(pgrep -x magiskd | head -n 1)
+  fi
+  # Keep adb-shell su working without a prompt so the app can verify root and
+  # arm its post-reboot launcher. App UIDs still get a real prompt.
+  "$MAGISKTMP/magisk64" --sqlite \
+    "INSERT OR REPLACE INTO policies(uid,policy,until,logging,notification) VALUES(2000,2,0,0,0)" \
+    >/dev/null 2>&1
+  "$MAGISKTMP/magisk64" --sqlite \
+    "INSERT OR REPLACE INTO settings(key,value) VALUES('bootloop',0)" \
+    >/dev/null 2>&1
+  log "already active (magiskd running, magisk tmpfs present); ver=$ver shim=$([ -n "$SHIM" ] && echo yes || echo no)"
   res "sl_magisk=already_active ver=$ver"
   exit 0
 fi
@@ -105,6 +137,14 @@ fi
 # The daemon (bootstages.rs setup_magisk_env) hard-requires DATABIN/busybox or
 # it aborts post-fs-data into safe mode, so busybox is NOT optional.
 rm -rf "$WORK"; mkdir -p "$WORK" || die extract "cannot mkdir $WORK"
+# A clean headset has no /data/adb at all (created by a previous Magisk
+# install, if ever). /data is 0771 system:system, so creating it needs
+# CAP_DAC_OVERRIDE; report that explicitly instead of a bare mkdir failure.
+if [ ! -d "$SECURE_DIR" ]; then
+  mkdir -p "$SECURE_DIR" || die extract "cannot create $SECURE_DIR (missing CAP_DAC_OVERRIDE?)"
+  chown 0:0 "$SECURE_DIR" 2>/dev/null || true
+  chmod 0700 "$SECURE_DIR" 2>/dev/null || true
+fi
 mkdir -p "$DATABIN" || die extract "cannot mkdir $DATABIN"
 
 extract() { # <zip entry> <dest name> <required 0|1>
@@ -308,6 +348,60 @@ else
   res "sl_magisk_zygote_restart=0"
 fi
 
+# The root child has CAP_SYS_ADMIN but not CAP_DAC_OVERRIDE (the plant clears
+# bits 0/1), and not CAP_MAC_ADMIN. Magisk's module mount creates worker dirs
+# with mode 000 and clones SELinux labels, both assuming a full-capability
+# root. Without these workarounds the overlay build dies with EACCES and every
+# module/Zygisk silently stops working. Pre-create the partition roots
+# traversable; the LD_PRELOAD shim ignores the label EPERM.
+chmod 0777 "$INTLROOT/worker" 2>/dev/null
+for p in system system_ext vendor product odm oem vendor_dlkm odm_dlkm system_dlkm \
+         my_product my_stock my_heytap my_carrier my_region my_bigball my_manifest; do
+  mkdir -p "$INTLROOT/worker/$p" 2>/dev/null && chmod 0777 "$INTLROOT/worker/$p" 2>/dev/null
+done
+res "sl_magisk_worker=ready"
+
+# Zygisk is native-bridge based. Magisk normally enables it from the boot
+# image, where magiskinit seeds ro.dalvik.vm.native.bridge before Android's
+# property service starts. We root an already-booted system, so that property
+# cannot be made permanent here. Honour an explicit Zygisk toggle from the
+# Magisk database (default is off) and otherwise leave it alone -- do not
+# force a zygote restart on every root session just because a Zygisk module
+# happens to be installed.
+#
+# `magisk --sqlite` is a request to magiskd, so the daemon has to exist before
+# these settings can be read (on a clean device this request is also what
+# creates and initialises magisk.db). Start it now, exactly as the real boot
+# sequence would; --post-fs-data below then just drives the boot stages on the
+# already-running daemon.
+if ! pgrep -x magiskd >/dev/null 2>&1; then
+  log "starting magiskd early so settings apply before post-fs-data"
+  "$MAGISK" --daemon </dev/null >/dev/null 2>&1 &
+  i=0
+  while [ "$i" -lt 25 ] && ! pgrep -x magiskd >/dev/null 2>&1; do
+    sleep 0.2 2>/dev/null || sleep 1
+    i=$((i + 1))
+  done
+  pgrep -x magiskd >/dev/null 2>&1 || log "WARNING: magiskd did not start early"
+fi
+
+ZYG_WANT=$("$MAGISK" --sqlite "SELECT value FROM settings WHERE key='zygisk'" 2>/dev/null)
+log "zygisk setting before post-fs-data: ${ZYG_WANT:-<unset>}"
+if [ "$ZYG_WANT" = 1 ]; then
+  "$MAGISK" --sqlite "INSERT OR REPLACE INTO settings(key,value) VALUES('zygisk',1)" >/dev/null 2>&1 \
+    && log "zygisk enabled (explicitly enabled in Magisk)" \
+    || log "WARNING: could not enable zygisk"
+elif [ -z "$ZYG_WANT" ]; then
+  "$MAGISK" --sqlite "INSERT OR REPLACE INTO settings(key,value) VALUES('zygisk',0)" >/dev/null 2>&1 || true
+  log "zygisk left disabled (fresh install default)"
+else
+  log "zygisk left disabled (not enabled in Magisk)"
+fi
+
+# Runtime-only Magisk has no boot image to recover; a stale bootloop counter
+# left by an earlier daemon would otherwise push it into safe mode.
+"$MAGISK" --sqlite "INSERT OR REPLACE INTO settings(key,value) VALUES('bootloop',0)" >/dev/null 2>&1 || true
+
 log "post-fs-data ..."
 "$MAGISK" --post-fs-data 2>/data/local/tmp/sl_pfd_err
 if ! pgrep -x magiskd >/dev/null 2>&1; then
@@ -316,6 +410,27 @@ fi
 ver=$("$MAGISK" -c 2>/dev/null || echo "?")
 log "magiskd up; ver=$ver"
 res "sl_magisk_daemon=up ver=$ver"
+
+# The injected CLI is what lets the manager resolve `magisk -v`/`--path`, and
+# keeps it from reporting /system/bin/su as a foreign su binary.
+if [ -e /system/bin/magisk ]; then
+  log "magisk CLI injected at /system/bin/magisk"
+  res "sl_magisk_cli=visible"
+else
+  log "WARNING: /system/bin/magisk missing after post-fs-data"
+  res "sl_magisk_cli=missing"
+fi
+if [ "$ZYG_WANT" = 1 ]; then
+  if [ -e /system/lib64/libzygisk.so ] || [ -e /system/lib/libzygisk.so ]; then
+    log "zygisk loader injected into /system/lib*"
+    res "sl_magisk_zygisk_lib=visible"
+  else
+    log "WARNING: libzygisk.so not visible after post-fs-data"
+    res "sl_magisk_zygisk_lib=missing"
+  fi
+else
+  res "sl_magisk_zygisk_lib=disabled"
+fi
 
 # This payload starts magiskd from an LPE'd root shell whose capability set may
 # lack CAP_DAC_OVERRIDE.  Magisk's restorecon() deliberately chmods magisk.db to
@@ -341,6 +456,12 @@ case "$dbprobe" in
     ;;
 esac
 
+# Keep adb-shell su working without a prompt so the app can verify root and arm
+# its post-reboot launcher. Applications still get the normal Magisk prompt.
+"$MAGISK" --sqlite "INSERT OR REPLACE INTO policies(uid,policy,until,logging,notification) VALUES(2000,2,0,0,0)" >/dev/null 2>&1 \
+  && log "seeded adb-shell su policy" \
+  || log "WARNING: could not seed adb-shell su policy"
+
 # This LPE/tmpfs Magisk runs magiskd in a mount namespace that does not match
 # the per-app namespaces Android's zygote creates, so the default "requester"
 # mode fails every app su with setns: EPERM.  Magisk's Global mode is the
@@ -360,6 +481,28 @@ sleep 2
 log "boot-complete ..."
 "$MAGISK" --boot-complete 2>/dev/null || log "WARNING: --boot-complete returned nonzero"
 
+# boot_complete() restores the native-bridge property, so re-arm Zygisk now.
+# The app restarts zygote after this session, and that new zygote loads the
+# injected native bridge only if the property is set at restart time.
+ZYG_LIB=""
+if [ "$ZYG_WANT" = 1 ]; then
+  if [ -e /system/lib64/libzygisk.so ]; then
+    ZYG_LIB=/system/lib64/libzygisk.so
+  elif [ -e /system/lib/libzygisk.so ]; then
+    ZYG_LIB=/system/lib/libzygisk.so
+  fi
+fi
+if [ -n "$ZYG_LIB" ]; then
+  "$MAGISK" --zygote-restart >/dev/null 2>&1 \
+    && log "zygisk armed for the zygote restart ($ZYG_LIB)" \
+    || log "WARNING: --zygote-restart failed"
+  res "sl_magisk_zygisk=armed lib=$ZYG_LIB"
+else
+  "$MAGISK" --sqlite "INSERT OR REPLACE INTO settings(key,value) VALUES('zygisk',0)" >/dev/null 2>&1
+  log "WARNING: zygisk loader missing; leaving zygisk disabled"
+  res "sl_magisk_zygisk=unavailable"
+fi
+
 # --- 8. summary --------------------------------------------------------------
 mods=$(ls -1 "$SECURE_DIR/modules" 2>/dev/null | wc -l 2>/dev/null || echo 0)
 mgr=$(pm path "$PKG" >/dev/null 2>&1 && echo installed || echo MISSING)
@@ -367,13 +510,6 @@ log "done. daemon=up ver=$ver modules=$mods manager=$mgr"
 [ "$RESTART_ZYGOTE" = 1 ] || log "NOTE: Zygisk not active for already-running procs (SL_RESTART_ZYGOTE=0)"
 res "sl_magisk=ok ver=$ver modules=$mods manager=$mgr"
 rm -rf "$WORK"
-# NOTE: this touches /data/system (PackageManager state on the DATA partition),
-# NOT a system partition. The guard in section 1b only protects /system,
-# /vendor, /product, /system_ext, /odm and friends.
-sed -i '/name="com\.oculus\.updater"/{s/enabled="1"/enabled="2"/;s/enabled="3"/enabled="2"/;/enabled="[23]"/!s/first-install-time/enabled="2" first-install-time/}' /data/system/users/0/package-restrictions.xml
-sed -i '/name="com\.oculus\.updater"/{s/enabled="1"/enabled="2"/;s/enabled="3"/enabled="2"/;/enabled="[23]"/!s/first-install-time/enabled="2" first-install-time/}' /data/system/users/0/package-restrictions.xml.reservecopy
-su -c "pm disable --user 0 com.oculus.nux.ota/.NuxOtaIntentService"
-am force-stop com.singularity.magisk
 
 # --- 9. cleanup temp files ---------------------------------------------------
 log "cleaning up temp files ..."
