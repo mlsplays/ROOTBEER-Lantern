@@ -285,3 +285,26 @@ partition.
 | `STATUS.md` | this verification record |
 | `reference/` | upstream `poc.c`, `uid0.c`, `exp.c`, `trace_ids.h` |
 | `src/` | development harnesses (`atest`, `ctest`, ...) kept for reference |
+
+## 2026-12-06 on-device verification (Quest 3, HorizonOS 2.10.0)
+
+- Clean-boot root session: oot_backend=magisk, su -c 'id -u' = 0,
+  SELinux permissive, magiskd running from /debug_ramdisk.
+- Manager fix verified: PATH contains /system/bin/su and /system/bin/magisk;
+  no PATH directory has an su binary without magisk, so the manager no longer
+  reports a foreign su. magisk -v -> `1db2ceaf:MAGISK:D`, --path ->
+  `/debug_ramdisk`.
+- Modules verified with a temporary module carrying
+  `system/etc/rootbeer_probe.txt`: after a clean boot the file appeared in
+  /system/etc with the module's content (magic mount works), and the rainbow
+  module's service.sh ran at boot.
+- Zygisk remains opt-in (settings.zygisk). Runtime rooting cannot persist
+  `ro.dalvik.vm.native.bridge` (Android's property service rewrites direct
+  modifications), so the payload no longer auto-enables Zygisk or restarts
+  zygote just because a Zygisk module exists. Toggling it in Magisk still gets
+  the loader injected, but a real boot-time hook is required for reliable
+  Zygisk across boots.
+- Release artifact (signed, not debuggable, 10 payload assets):
+  `dist/Rootbeer-1.0-release.apk`
+  SHA-256 `F082A495A8B8E3D7D0BCB491A94B6A8DAB933E5FBB5FDA67D4E8048B021525A4`
+  certificate SHA-256 `91a32341965a65ddf08b11250cc9457c1896a2d950b26c89c383bd4b0c78e00d`.
