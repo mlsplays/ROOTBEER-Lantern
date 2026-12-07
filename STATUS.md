@@ -440,6 +440,20 @@ partition.
   `RootbeerUpdate: latest=1.0.0 current=1.1 apk=true`; after the `1.1` release
   was published it logs `latest=1.1 current=1.1 apk=true`, so the installed
   V1.1 is correctly considered up to date.
+- Full OTA download/install path verified on the headset with a temporary
+  debug-only broadcast hook and a debug build reporting `versionName 1.0`:
+  - check produced `latest=1.1 current=1.0 apk=true` (`Available`);
+  - download wrote `cache/updates/Rootbeer-1.1.apk` with exactly 70,661,081
+    bytes, matching the release asset size, and logged
+    `RootbeerUpdate: downloaded V1.1 (70661081 bytes)` (`Ready`);
+  - install launched Android's package installer with the FileProvider URI
+    (`content://com.rootbeergroup.rootbeer.updates/...`):
+    `InstallStaging` → `PackageInstallerActivity` was displayed. Because that
+    test build was debug-signed, confirming would fail the signature check, as
+    designed; the install handoff itself is correct.
+  - the temporary broadcast hook, the fake `1.0` version, the unknown-sources
+    app-op grant, and the downloaded cache file were all reverted afterwards;
+    the headset is back on debug `V1.1` reporting `latest=1.1`.
 - Note: OTA only works between builds signed with the release key. The test
   headset currently has a debug-signed install, so `adb install -r` of the
   release correctly fails with `INSTALL_FAILED_UPDATE_INCOMPATIBLE`; uninstall
