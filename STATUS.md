@@ -436,9 +436,10 @@ partition.
   (`@xml/file_paths`, `cache/updates/`).
 - `versionCode 2`, `versionName "1.1"`; the root log and About card read the
   version from the package manager.
-- Verified on device: the debug build launches and logs
-  `RootbeerUpdate: latest=1.0.0 current=1.1 apk=true`, i.e. the app is
-  correctly considered up to date against the current 1.0.0 release.
+- Verified on device: before publication the debug build logged
+  `RootbeerUpdate: latest=1.0.0 current=1.1 apk=true`; after the `1.1` release
+  was published it logs `latest=1.1 current=1.1 apk=true`, so the installed
+  V1.1 is correctly considered up to date.
 - Note: OTA only works between builds signed with the release key. The test
   headset currently has a debug-signed install, so `adb install -r` of the
   release correctly fails with `INSTALL_FAILED_UPDATE_INCOMPATIBLE`; uninstall
@@ -452,6 +453,14 @@ partition.
 - certificate SHA-256 `91a32341965a65ddf08b11250cc9457c1896a2d950b26c89c383bd4b0c78e00d`
 - Payload asset hashes: `rb_daemon 4D9E3F7D8ACAC53D…`,
   `rb_su CB609C7E040A10CD…` (SHA-256 prefixes).
-- Publish this artifact as the GitHub release tagged `1.1` with
-  `Rootbeer-1.1-release.apk` attached. Older installs then see the release on
-  next app open and can download/install it in-app.
+- Published as GitHub release `1.1` with `Rootbeer-1.1-release.apk` attached:
+  <https://github.com/mlsplays/ROOTBEER-Lantern/releases/tag/1.1>
+- Verified through the public API: `releases/latest` returns tag `1.1`, the
+  asset is `uploaded`, its GitHub digest is
+  `sha256:af298afdee7e724f35579ddd969469b3e93df27bbc4e452d3d7d993234b5f3ac`
+  (matching the local file), and a ranged fetch returns HTTP 206 with a `PK`
+  header. Older installs see the release on the next app open.
+- The same repository briefly gained a separate `1.01` release pointing at the
+  *old* 1.0 APK (digest `AD1F3491…`). It is left in place, but `1.1` and `1.01`
+  compare equal numerically and V1.1 was published later, so it is the
+  `latest` release and the updater selects the V1.1 asset.
