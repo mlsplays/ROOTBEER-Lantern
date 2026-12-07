@@ -483,3 +483,74 @@ partition.
   *old* 1.0 APK (digest `AD1F3491…`). It is left in place, but `1.1` and `1.01`
   compare equal numerically and V1.1 was published later, so it is the
   `latest` release and the updater selects the V1.1 asset.
+
+## 2026-12-06 V1.11 - soft reboot keeps root
+
+V1.11 fixes the failure where a Soft reboot left the app showing
+`Root did not come up`, `magiskd='none'`, or "the fallback daemon did not
+answer", and stops a stale `/system/bin` mirror from reporting false success.
+
+### Payload order: uid-0 daemon first, Magisk second
+
+- `session.sh` now starts the uid-0 daemon and proves it answers *before* any
+  Magisk bootstrap, mirror build, or zygote restart. The daemon is kept as a
+  hot spare for the rest of the boot, so a later `magiskd` crash still leaves a
+  working root path.
+- `rb_daemon`/`rb_su` prefer the Linux abstract socket `@rootbeer_daemon`, then
+  the filesystem sockets. The abstract name has no directory permissions or
+  SELinux label on disk, so it survives `/data/local/tmp` being `0555` and
+  avoids the "did not answer" path on enforcing builds.
+- Magisk bootstrap is skipped when SELinux is enforcing and `/data/adb` is not
+  writable, instead of failing the whole session.
+- A detached guard (`/data/local/tmp/rootbeer_daemon_guard.sh`) polls for the
+  daemon after a soft reboot or an `adbd` crash and re-arms it if it is gone.
+- The mirror is built under `/data/local/tmp/suclone`; only a writable clone
+  directory is used. Nothing writes a system partition or block device.
+
+### Mirror health is now a real end-to-end check
+
+- `su --version` exits 0 even when `magiskd` is dead, so it was removed as the
+  health signal. A mirror is only considered active when **all** of these hold:
+  - `magiskd` is alive;
+  - `/system/bin/magisk` is the same device:inode as
+    `/proc/<magiskd>/exe` (a previous tmpfs leaves an older `magisk64` behind,
+    and Magisk's `is_client()` then rejects the app even though root `su`
+    works);
+  - `su -c 'id -u'` actually prints `0`.
+- Stale `/system/bin` tmpfs layers are detached before a rebuild, but only when
+  `magiskd` is not answering, so a live Magisk mount is never torn down.
+- `session.sh` now also drops to the installed app's uid (`asuid`) and runs
+  `su -c 'id -u'`, so the exact caller path the UI uses is verified before the
+  app reports success.
+- Verified on device after the change: the stale layer was detected as
+  `/system/bin/magisk=1048597:2` vs `magiskd=80:2`; the rebuild produced
+  `mirror: total=400 reg=181 dir=3 lnk=216`, `MOUNTED /system/bin entries=405`,
+  `app_uid_su=0`, and `rb_su` (app uid `10204`) returned `0`. Before the fix
+  the same app-uid call failed with `Accessed denied` / `Trap` (rc 133).
+
+### Soft reboot is safe to use again
+
+- `setprop ctl.restart zygote` was run on the test Quest 3. `adbd` stopped
+  answering for about two minutes (the USB ADB interface stayed enumerated),
+  then returned without a full reboot. Uptime stayed continuous.
+- After it returned: `getprop sys.boot_completed=1`, `magiskd` alive,
+  `/system/bin/su -c 'id -u'` → `0`, `/data/local/tmp/rb_su -c 'id -u'` → `0`,
+  and the hot-spare daemon was still running. Root survived the soft reboot.
+- `RootSession.kt` now waits up to 48 × 4 s (~3 min) for ADB after a soft
+  reboot instead of 12 × 3 s (36 s), and every fifth poll forces a fresh
+  transport (`AdbController.connect(force = true)`) because libadb keeps
+  reporting "connected" while `adbd` is restarting. The progress line shows the
+  elapsed wait.
+
+### V1.11 artifact
+
+- `versionCode 3`, `versionName "1.11"`; the About card and root log read the
+  installed package version.
+- Payload asset SHA-256:
+  - `session.sh` `BAB8C4F5E675E4F68C177897ECF747238B33D2AEF33C25A2E9B300A79726134F`
+  - `rb_daemon` `FEA8B579CBCBCD86E76EB482A62D1FFC2252B64B6EB9E03307497F419CB00C06`
+  - `rb_su` `F4C2C6F8C2B1EE21E1F8E4DCA44637F281742F982A8C90B98238300AE882F8E7`
+- Known gap: the Quest 3S `q3s_*` DirtyFrag targets in the research tree are
+  not bundled in V1.11. The device chooser was deferred so this release keeps
+  the verified CVE-2026-98260 path only; it must not run the Q3S method on a
+  Quest 3.

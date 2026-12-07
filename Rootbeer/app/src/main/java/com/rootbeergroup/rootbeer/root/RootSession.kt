@@ -265,6 +265,37 @@ class RootSession(
         return RootProbe(rooted, magiskd, enforce, suPath, suUid, daemonUid)
     }
 
+    private suspend fun waitForRootAfterReboot(): RootProbe {
+        var last = RootProbe(false, "", "", "", "")
+        repeat(AFTER_REBOOT_POLLS) { attempt ->
+            if (adb.state.value !is AdbState.Connected) {
+                runCatching { adb.connect() }
+            }
+            val ready = runCatching {
+                adb.shell("echo __RB_READY__").output.contains("__RB_READY__")
+            }.getOrDefault(false)
+            if (ready) {
+                last = probeRoot()
+                if (last.rooted) return last
+            } else if (attempt % 5 == 4) {
+                // adbd can stay enumerated but stop answering while zygote and
+                // system_server restart. libadb's cached "connected" flag does
+                // not notice, so force a fresh transport every few polls.
+                runCatching { adb.connect(force = true) }
+            }
+            if (attempt % 10 == 0) {
+                _state.update {
+                    it.copy(
+                        progress = "Waiting for ADB after the soft reboot " +
+                            "(${attempt * (AFTER_REBOOT_DELAY_MS / 1000L).toInt()}s)…"
+                    )
+                }
+            }
+            delay(AFTER_REBOOT_DELAY_MS)
+        }
+        return last
+    }
+
     private suspend fun execute() {
         _state.value = UiState(phase = Phase.ROOTING)
         try {
@@ -370,6 +401,7 @@ class RootSession(
             if (verified.isNotBlank()) verified.lineSequence().forEach { log("INFO", it) }
             if (result.isNotBlank()) result.lineSequence().forEach { log("INFO", it) }
 
+            var softRebooted = false
             if (probe.viaDaemon) {
                 log(
                     "WARN",
@@ -401,6 +433,23 @@ class RootSession(
                 }
 
                 if (s.softReboot && !alreadyRooted) {
+                    // A zygote restart is the point where a fragile magiskd
+                    // dies. Make sure the uid-0 daemon is answering first, so
+                    // root survives even if Magisk does not come back.
+                    val spare = runCatching {
+                        adb.shell(
+                            "timeout 8 /data/local/tmp/rb_su -c 'id -u' 2>/dev/null"
+                        ).output.trim()
+                    }.getOrDefault("")
+                    if (spare == "0") {
+                        log("OK", "uid-0 spare daemon is up before the soft reboot")
+                    } else {
+                        log(
+                            "WARN",
+                            "uid-0 spare daemon did not answer before the soft reboot; " +
+                                "root may not survive the zygote reload"
+                        )
+                    }
                     _state.update { it.copy(progress = "Soft rebooting (zygote)…") }
                     if (magiskPkg != null) {
                         log("EXEC", "Arming the Magisk launcher for after the reload")
@@ -411,8 +460,14 @@ class RootSession(
                     }
                     log("WARN", "Soft reboot: restarting zygote — the headset UI will reload")
                     delay(2000)
-                    adb.shell("su -c 'setprop ctl.restart zygote'")
+                    val restart = runCatching {
+                        adb.shell(
+                            "timeout 15 su -c 'setprop ctl.restart zygote' 2>&1"
+                        ).output.trim()
+                    }.getOrDefault("")
+                    if (restart.isNotBlank()) log("INFO", restart)
                     log("INFO", "Zygote restart requested. Magisk opens when the UI is back.")
+                    softRebooted = true
                 } else if (s.openMagisk) {
                     log("EXEC", "Opening Magisk")
                     adb.shell(
@@ -422,12 +477,50 @@ class RootSession(
                 }
             }
 
+            val finalProbe = if (softRebooted) {
+                log("INFO", "Waiting for ADB and root after the soft reboot…")
+                val after = waitForRootAfterReboot()
+                if (!after.rooted) {
+                    throw RootFailure(
+                        "Soft reboot finished but root did not come back: " +
+                            "magiskd='${after.magiskd.ifBlank { "none" }}', " +
+                            "su uid='${after.suUid.ifBlank { "none" }}', " +
+                            "daemon='${after.daemonUid.ifBlank { "none" }}'. " +
+                            "Reopen Rootbeer; if the daemon is gone, reconnect ADB and tap Retry."
+                    )
+                }
+                if (after.viaDaemon) {
+                    log(
+                        "WARN",
+                        "Magisk did not survive the soft reboot; root is active through " +
+                            "the uid-0 daemon."
+                    )
+                    _state.update {
+                        it.copy(
+                            rooted = true,
+                            detail = "uid 0 · Rootbeer daemon (after soft reboot)",
+                        )
+                    }
+                } else {
+                    log("OK", "Root active after soft reboot · magiskd ${after.magiskd.ifBlank { "?" }}")
+                    _state.update {
+                        it.copy(
+                            rooted = true,
+                            detail = "uid 0 · magiskd ${after.magiskd.ifBlank { "?" }} · ${after.mode}",
+                        )
+                    }
+                }
+                after
+            } else {
+                probe
+            }
+
             _state.update {
                 it.copy(
                     phase = Phase.DONE,
                     progress = when {
-                        probe.viaDaemon -> "Root active (daemon)"
-                        s.softReboot && !alreadyRooted -> "Soft reboot requested"
+                        finalProbe.viaDaemon -> "Root active (daemon)"
+                        softRebooted -> "Soft reboot requested"
                         else -> "Root active"
                     },
                 )
@@ -790,7 +883,7 @@ class RootSession(
 
     private fun appVersion(): String = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName
-    }.getOrNull().orEmpty().ifBlank { "1.1" }
+    }.getOrNull().orEmpty().ifBlank { "1.11" }
 
     private fun size(bytes: Long): String = when {
         bytes >= 1024 * 1024 -> String.format(Locale.US, "%.1f MB", bytes / 1024.0 / 1024.0)
@@ -810,6 +903,8 @@ class RootSession(
         const val POLICY_RESTRICT = 3
 
         private const val FLOW_TIMEOUT_MS = 10 * 60_000L
+        private const val AFTER_REBOOT_POLLS = 48
+        private const val AFTER_REBOOT_DELAY_MS = 4_000L
         private const val EXPLOIT_WINDOW_MS = 4 * 60_000L
         private const val EXPLOIT_ATTEMPTS = 2
         private const val DAEMON_PROBE_ATTEMPTS = 3

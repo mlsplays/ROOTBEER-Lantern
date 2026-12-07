@@ -214,7 +214,9 @@ fun SettingsScreen(
         ) {
             SettingRow(
                 title = "Soft reboot after root",
-                description = "Restarts zygote so the headset UI reloads, then opens Magisk. The in-RAM su mount survives.",
+                description = "Restarts zygote so the headset UI reloads, then opens Magisk. " +
+                    "V1.11 starts and verifies a uid-0 daemon first, so root survives even if " +
+                    "Magisk does not come back.",
             ) {
                 Switch(
                     checked = settings.softReboot,

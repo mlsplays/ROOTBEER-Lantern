@@ -11,6 +11,7 @@
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +23,9 @@
 #define DEFAULT_SOCK  "/data/local/tmp/rootbeer_daemon.sock"
 #define ALT_SOCK      "/data/local/tmp/rb/rootbeer_daemon.sock"
 #define FALLBACK_SOCK "/dev/rootbeer_daemon.sock"
+/* Abstract socket: no filesystem path, so it works even when the uid-0 child
+ * has no CAP_DAC_OVERRIDE and cannot create a socket inode. */
+#define ABSTRACT_SOCK "@rootbeer_daemon"
 #define MAX_RESP      (16u * 1024u * 1024u)
 
 static int write_full(int fd, const void *buf, size_t n)
@@ -40,6 +44,20 @@ static int write_full(int fd, const void *buf, size_t n)
         n -= (size_t)r;
     }
     return 0;
+}
+
+static socklen_t fill_addr(struct sockaddr_un *a, const char *path)
+{
+    memset(a, 0, sizeof(*a));
+    a->sun_family = AF_UNIX;
+    if (path[0] == '@') {
+        a->sun_path[0] = '\0';
+        strncpy(a->sun_path + 1, path + 1, sizeof(a->sun_path) - 2);
+        return (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 +
+                           strlen(path + 1));
+    }
+    strncpy(a->sun_path, path, sizeof(a->sun_path) - 1);
+    return (socklen_t)sizeof(*a);
 }
 
 int main(int argc, char **argv)
@@ -93,18 +111,21 @@ int main(int argc, char **argv)
     env_path = getenv("RB_SOCK");
     if (env_path && *env_path)
         candidates[candidate_count++] = env_path;
+    /* Prefer the abstract socket: it needs no writable directory and is the
+     * only path that works when the uid-0 child lacks CAP_DAC_OVERRIDE. The
+     * filesystem paths stay as fallbacks for older daemon instances. */
+    candidates[candidate_count++] = ABSTRACT_SOCK;
     candidates[candidate_count++] = DEFAULT_SOCK;
     candidates[candidate_count++] = ALT_SOCK;
     candidates[candidate_count++] = FALLBACK_SOCK;
 
     for (i = 0; i < candidate_count; i++) {
+        socklen_t alen = fill_addr(&a, candidates[i]);
+
         fd = socket(AF_UNIX, SOCK_STREAM, 0);
         if (fd < 0)
             continue;
-        memset(&a, 0, sizeof(a));
-        a.sun_family = AF_UNIX;
-        strncpy(a.sun_path, candidates[i], sizeof(a.sun_path) - 1);
-        if (connect(fd, (struct sockaddr *)&a, sizeof(a)) == 0)
+        if (connect(fd, (struct sockaddr *)&a, alen) == 0)
             break;
         fprintf(stderr, "rb_su: cannot connect to %s: %s\n",
                 candidates[i], strerror(errno));

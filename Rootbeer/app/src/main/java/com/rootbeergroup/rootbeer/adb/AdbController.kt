@@ -93,9 +93,10 @@ class AdbController(context: Context, private val settings: SettingsStore) {
         host: String = settings.state.value.adbHost,
         port: Int = settings.state.value.adbPort,
         useMdns: Boolean = settings.state.value.useMdns,
+        force: Boolean = false,
     ): AdbState = connectMutex.withLock {
         val current = _state.value
-        if (current is AdbState.Connected && manager?.isConnected == true) {
+        if (!force && current is AdbState.Connected && manager?.isConnected == true) {
             return current
         }
         disconnectInternal()

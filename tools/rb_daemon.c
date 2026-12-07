@@ -19,6 +19,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,6 +34,10 @@
 #define DEFAULT_SOCK  "/data/local/tmp/rootbeer_daemon.sock"
 #define ALT_SOCK      "/data/local/tmp/rb/rootbeer_daemon.sock"
 #define FALLBACK_SOCK "/dev/rootbeer_daemon.sock"
+/* Names starting with '@' are Linux abstract sockets: no filesystem path, no
+ * directory permissions, and no stale inode. Used only when every filesystem
+ * bind is denied. */
+#define ABSTRACT_SOCK "@rootbeer_daemon"
 #define DEFAULT_PID   "/data/local/tmp/rootbeer_daemon.pid"
 #define ALT_PID       "/data/local/tmp/rb/rootbeer_daemon.pid"
 #define FALLBACK_PID  "/dev/rootbeer_daemon.pid"
@@ -150,18 +155,32 @@ static void handle_conn(int cfd)
     free(cmd);
 }
 
+/* Fill a sockaddr_un and return the exact length. An '@' prefix selects an
+ * abstract socket (sun_path[0] == '\0'); everything else is a filesystem path. */
+static socklen_t fill_addr(struct sockaddr_un *a, const char *path)
+{
+    memset(a, 0, sizeof(*a));
+    a->sun_family = AF_UNIX;
+    if (path[0] == '@') {
+        a->sun_path[0] = '\0';
+        strncpy(a->sun_path + 1, path + 1, sizeof(a->sun_path) - 2);
+        return (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 +
+                           strlen(path + 1));
+    }
+    strncpy(a->sun_path, path, sizeof(a->sun_path) - 1);
+    return (socklen_t)sizeof(*a);
+}
+
 static int already_running(const char *path)
 {
     int fd;
     struct sockaddr_un a;
+    socklen_t len = fill_addr(&a, path);
 
     fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0)
         return 0;
-    memset(&a, 0, sizeof(a));
-    a.sun_family = AF_UNIX;
-    strncpy(a.sun_path, path, sizeof(a.sun_path) - 1);
-    if (connect(fd, (struct sockaddr *)&a, sizeof(a)) == 0) {
+    if (connect(fd, (struct sockaddr *)&a, len) == 0) {
         uint32_t zero = 0;
 
         write_full(fd, &zero, sizeof(zero));  /* empty frame: handler exits */
@@ -175,30 +194,33 @@ static int already_running(const char *path)
 static int bind_listen(const char *path)
 {
     int lfd;
+    int abstract_sock = (path[0] == '@');
     struct sockaddr_un addr;
+    socklen_t len = fill_addr(&addr, path);
 
     lfd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (lfd < 0)
         return -1;
-    unlink(path);
-    memset(&addr, 0, sizeof(addr));
-    addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
-    if (bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+    if (!abstract_sock)
+        unlink(path);
+    if (bind(lfd, (struct sockaddr *)&addr, len) != 0) {
         int saved = errno;
 
         close(lfd);
         errno = saved;
         return -1;
     }
-    /* World-connectable on purpose: SO_PEERCRED is the access control and we
-     * may not have CAP_CHOWN/CAP_FOWNER to chgrp the socket. */
-    chmod(path, 0666);
+    if (!abstract_sock) {
+        /* World-connectable on purpose: SO_PEERCRED is the access control and
+         * we may not have CAP_CHOWN/CAP_FOWNER to chgrp the socket. */
+        chmod(path, 0666);
+    }
     if (listen(lfd, 16) != 0) {
         int saved = errno;
 
         close(lfd);
-        unlink(path);
+        if (!abstract_sock)
+            unlink(path);
         errno = saved;
         return -1;
     }
@@ -226,11 +248,9 @@ int main(int argc, char **argv)
         explicit_path = argv[1];
     }
 
-    /* Try an explicit path/env override first, then the normal shell-writable
-     * location, then /dev. The /dev fallback matters on headsets where the
-     * exploit root has no CAP_DAC_OVERRIDE and /data/local/tmp is still 0771,
-     * so the daemon cannot create its socket there. /dev is root-owned 0755,
-     * so uid 0 can always create a path even without DAC override. */
+    /* Try an explicit path first, then every known location. RB_SOCK is a
+     * preference, not a restriction: if an abstract socket is refused, the
+     * daemon still falls through to the writable directory and /dev paths. */
     if (explicit_path) {
         candidates[candidate_count++] = explicit_path;
     } else {
@@ -240,6 +260,7 @@ int main(int argc, char **argv)
         candidates[candidate_count++] = DEFAULT_SOCK;
         candidates[candidate_count++] = ALT_SOCK;
         candidates[candidate_count++] = FALLBACK_SOCK;
+        candidates[candidate_count++] = ABSTRACT_SOCK;
     }
 
     for (i = 0; i < candidate_count; i++) {
@@ -287,6 +308,8 @@ int main(int argc, char **argv)
             }
         }
         signal(SIGHUP, SIG_IGN);
+        signal(SIGTERM, SIG_IGN);
+        signal(SIGINT, SIG_IGN);
     }
 
     signal(SIGPIPE, SIG_IGN);
