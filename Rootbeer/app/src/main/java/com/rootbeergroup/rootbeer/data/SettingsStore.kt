@@ -26,7 +26,7 @@ data class AppSettings(
     val adbHost: String = "127.0.0.1",
     val adbPort: Int = 5555,
     val useMdns: Boolean = true,
-    val autoConnect: Boolean = false,
+    val autoConnect: Boolean = true,
     val softReboot: Boolean = true,
     val openMagisk: Boolean = true,
     val keepScreenOn: Boolean = true,
@@ -38,6 +38,15 @@ class SettingsStore(context: Context) {
     val state: StateFlow<AppSettings> = _state.asStateFlow()
 
     private fun load(): AppSettings {
+        // V1.11 made auto-connect the default. Older installs persisted the
+        // previous `false` default, so flip it once; a later manual opt-out is
+        // still respected because this migration only runs one time.
+        if (!prefs.getBoolean("auto_connect_default_on", false)) {
+            prefs.edit()
+                .putBoolean("auto_connect", true)
+                .putBoolean("auto_connect_default_on", true)
+                .apply()
+        }
         fun <T : Enum<T>> enum(key: String, default: T): T {
             val raw = prefs.getString(key, null) ?: return default
             return runCatching { java.lang.Enum.valueOf(default.declaringJavaClass, raw) }
@@ -49,7 +58,7 @@ class SettingsStore(context: Context) {
             adbHost = prefs.getString("adb_host", "127.0.0.1") ?: "127.0.0.1",
             adbPort = prefs.getInt("adb_port", 5555).coerceIn(1, 65535),
             useMdns = prefs.getBoolean("use_mdns", true),
-            autoConnect = prefs.getBoolean("auto_connect", false),
+            autoConnect = prefs.getBoolean("auto_connect", true),
             softReboot = prefs.getBoolean("soft_reboot", true),
             openMagisk = prefs.getBoolean("open_magisk", true),
             keepScreenOn = prefs.getBoolean("keep_screen_on", true),

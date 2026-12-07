@@ -83,6 +83,21 @@ class MainActivity : ComponentActivity() {
                     app.updater.check()
                 }
 
+                LaunchedEffect(settings.autoConnect) {
+                    // Connect on open (and when the switch is turned on) so the
+                    // card shows live status without a tap. The paired key is
+                    // reused; a missing pairing still updates the state and the
+                    // UI then asks for the code.
+                    if (settings.autoConnect &&
+                        app.adb.state.value !is AdbState.Connected &&
+                        app.adb.state.value !is AdbState.Connecting
+                    ) {
+                        if (app.adb.connect() is AdbState.Connected) {
+                            app.rootSession.checkRootStatus()
+                        }
+                    }
+                }
+
                 LaunchedEffect(screen) {
                     if (screen == "root" &&
                         adbState is AdbState.Connected &&

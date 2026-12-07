@@ -48,7 +48,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -94,14 +93,6 @@ fun RootScreen(
 
     var showPairDialog by remember { mutableStateOf(false) }
     var pairDialogKey by remember { mutableStateOf(0) }
-
-    LaunchedEffect(settings.autoConnect) {
-        if (settings.autoConnect && adbState is AdbState.Disconnected) {
-            if (app.adb.connect() is AdbState.Connected) {
-                app.rootSession.checkRootStatus()
-            }
-        }
-    }
 
     DisposableEffect(rootState.phase, settings.keepScreenOn) {
         view.keepScreenOn = settings.keepScreenOn && rooting

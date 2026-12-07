@@ -79,7 +79,11 @@ class Updater(private val context: Context) {
                 val release = fetchLatestRelease()
                 val latest = release.version
                 val current = currentVersion()
-                Log.i(TAG, "latest=$latest current=$current apk=${release.apkUrl != null}")
+                Log.i(
+                    TAG,
+                    "check: latest=$latest current=$current newer=${isNewer(latest, current)} " +
+                        "apk=${release.apkUrl != null}",
+                )
                 if (!isNewer(latest, current)) {
                     _state.value = State.UpToDate(current, latest)
                 } else if (release.apkUrl == null) {
@@ -213,8 +217,55 @@ class Updater(private val context: Context) {
     )
 
     private fun fetchLatestRelease(): Release {
-        val conn = open(API_LATEST)
-        val body = try {
+        val latest = try {
+            fetchRelease(API_LATEST)
+        } catch (e: Exception) {
+            Log.w(TAG, "/releases/latest failed; scanning the release list", e)
+            null
+        }
+        if (latest?.apkUrl != null) return latest
+
+        // `latest` can point at a release whose APK has not finished uploading,
+        // or it can lag behind a release that was just published. Scan the list
+        // and take the highest version that actually has an APK, so the update
+        // is never silently missed.
+        val listed = try {
+            fetchReleases()
+        } catch (e: Exception) {
+            if (latest != null) return latest
+            throw e
+        }
+        val best = listed
+            .filter { it.apkUrl != null }
+            .maxWithOrNull(Comparator { a, b -> compareVersions(a.version, b.version) })
+        Log.i(TAG, "release list: latest=${latest?.version} bestWithApk=${best?.version}")
+        return when {
+            best == null -> latest
+            latest == null -> best
+            // Keep a newer release visible even if its APK upload is pending;
+            // check() then shows the actionable "no APK asset yet" message.
+            compareVersions(latest.version, best.version) > 0 -> latest
+            else -> best
+        } ?: throw IOException("No published release found")
+    }
+
+    private fun fetchReleases(): List<Release> {
+        val body = read(API_RELEASES)
+        val array = org.json.JSONArray(body)
+        val releases = ArrayList<Release>(array.length())
+        for (i in 0 until array.length()) {
+            val json = array.optJSONObject(i) ?: continue
+            if (json.optBoolean("draft", false) || json.optBoolean("prerelease", false)) continue
+            releases += parseRelease(json)
+        }
+        return releases
+    }
+
+    private fun fetchRelease(url: String): Release = parseRelease(JSONObject(read(url)))
+
+    private fun read(url: String): String {
+        val conn = open(url)
+        return try {
             if (conn.responseCode !in 200..299) {
                 throw IOException("GitHub returned HTTP ${conn.responseCode}")
             }
@@ -222,7 +273,9 @@ class Updater(private val context: Context) {
         } finally {
             conn.disconnect()
         }
-        val json = JSONObject(body)
+    }
+
+    private fun parseRelease(json: JSONObject): Release {
         val tag = json.optString("tag_name").ifBlank { json.optString("name") }
         val version = normalizeVersion(tag.ifBlank { "0" })
         val notes = json.optString("body").trim().take(1200)
@@ -294,6 +347,7 @@ class Updater(private val context: Context) {
         private const val TAG = "RootbeerUpdate"
         private const val REPO = "mlsplays/ROOTBEER-Lantern"
         const val API_LATEST = "https://api.github.com/repos/$REPO/releases/latest"
+        const val API_RELEASES = "https://api.github.com/repos/$REPO/releases?per_page=30"
         const val RELEASES_PAGE = "https://github.com/$REPO/releases"
 
         fun normalizeVersion(raw: String): String {
@@ -302,16 +356,19 @@ class Updater(private val context: Context) {
         }
 
         /** Numeric, dot-tolerant comparison so "1.10" is newer than "1.9". */
-        fun isNewer(latest: String, current: String): Boolean {
-            val a = parts(latest)
-            val b = parts(current)
-            val size = maxOf(a.size, b.size)
+        fun isNewer(latest: String, current: String): Boolean =
+            compareVersions(latest, current) > 0
+
+        fun compareVersions(a: String, b: String): Int {
+            val left = parts(a)
+            val right = parts(b)
+            val size = maxOf(left.size, right.size)
             for (i in 0 until size) {
-                val x = a.getOrElse(i) { 0 }
-                val y = b.getOrElse(i) { 0 }
-                if (x != y) return x > y
+                val x = left.getOrElse(i) { 0 }
+                val y = right.getOrElse(i) { 0 }
+                if (x != y) return x.compareTo(y)
             }
-            return false
+            return 0
         }
 
         private fun parts(version: String): List<Int> =

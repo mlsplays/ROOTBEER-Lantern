@@ -212,11 +212,9 @@ fun UpdateStatus(
     }
 }
 
-/** True when the root screen should display the update card. */
-fun Updater.State.shouldShowOnRoot(): Boolean = when (this) {
-    is Updater.State.Available,
-    is Updater.State.Downloading,
-    is Updater.State.Ready,
-    -> true
-    else -> false
-}
+/**
+ * True when the root screen should display the update card. The automatic
+ * check on app open now shows its progress and result here too, so the user
+ * does not have to open Settings to see whether the build is current.
+ */
+fun Updater.State.shouldShowOnRoot(): Boolean = this !is Updater.State.Idle
