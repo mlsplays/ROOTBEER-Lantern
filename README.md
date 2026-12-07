@@ -9,10 +9,14 @@ Quest 3 / Quest 3S exploit based on **CVE-2026-98260**. Developed by the Rootbee
 
 ## Compatibility
 
-> **PATCHED ON LATEST 2.10!** It still works on most 2.10 versions.
+> **PATCHED ON LATEST 2.10!** The payload is calibrated per device and exact
+> incremental. It refuses any other build instead of running against
+> unverified addresses.
 
-- **Quest 3 (confirmed):** incremental `53145330026600520` and below.
-- **Quest 3S (confirmed):** `4183210015200610` and below.
+- **Quest 3 (confirmed):** incremental `53145330026600520`. Other builds exit
+  `BUILD_MISMATCH` before tracefs.
+- **Quest 3S (payload built and gated; on-device verification pending):**
+  `4183210015200610`. Other builds exit `BUILD_MISMATCH`.
 - Anything above these is patched and **cannot** be rooted unless you paid for
   **ROOTBEER-Valkyrie**, which may work on the latest versions.
 
@@ -24,6 +28,38 @@ Quest 3 / Quest 3S exploit based on **CVE-2026-98260**. Developed by the Rootbee
 | Result | `uid=0(root)` + `CAP_SYS_ADMIN` + **Permissive**, then runtime MagiskSU for apps |
 
 ---
+
+## Device-specific payloads
+
+There are two builds from the same source. The primitive and every struct layout
+are shared; only three image addresses move. Building both is what keeps a
+Quest 3 payload from ever running on a Quest 3S, and vice versa.
+
+| Binary | Device | Build the addresses come from |
+|---|---|---|
+| `bin/timer-eureka` | Quest 3 (`eureka`) | `53145330026600520` |
+| `bin/timer-panther` | Quest 3S (`panther`) | `4183210015200610` |
+
+Addresses were read from each device's own vmlinux (`llvm-nm`) and the Quest 3
+values match the previously verified build exactly:
+
+| Symbol | Quest 3 | Quest 3S |
+|---|---|---|
+| `do_timer_create` | `0xffffffc0082bc7cc` | `0xffffffc0082bc69c` |
+| allocation site (+0x94) | `0xffffffc0082bc860` | `0xffffffc0082bc730` |
+| `selinux_state` | `0xffffffc00a9531d8` | `0xffffffc00a9431d8` |
+| `sysctl_perf_event_paranoid` | `0xffffffc00a6fa208` | `0xffffffc00a6ea208` |
+
+Both binaries check `ro.product.device` before touching tracefs. The wrong
+payload exits with `TARGET_MISMATCH` and does not trace, spray or write. If the
+device build is not the incremental the addresses and slab geometry were
+calibrated for, the payload logs `BUILD_MISMATCH` and exits 5 before tracefs;
+it does not run an exploit against an uncalibrated image. `bin/timer` remains as
+a Quest 3 alias for old scripts.
+
+In the APK both binaries are bundled as assets. The app reads the connected
+device's `ro.product.device` and pushes only the matching one as
+`/data/local/tmp/timer`.
 
 ## What this actually gets you
 
@@ -165,7 +201,8 @@ Use NDK r27+ API-34 clang. API 21 links but fails TLS alignment for a static
 binary.
 
 ```sh
-aarch64-linux-android34-clang -static -O2 -Wall -pthread -o timer timer_clean.c
+aarch64-linux-android34-clang -static -O2 -Wall -pthread -DTARGET_EUREKA  -o timer-eureka  timer_clean.c
+aarch64-linux-android34-clang -static -O2 -Wall -pthread -DTARGET_PANTHER -o timer-panther timer_clean.c
 ```
 
 Equivalent generic line (if your NDK defaults to a new enough API):
@@ -182,9 +219,11 @@ aarch64-linux-android34-clang -static -O2 -o asuid    tools/asuid.c
 aarch64-linux-android34-clang -static -O2 -o fixdir   tools/fixdir.c
 ```
 
-Prebuilt, device-verified arm64 binaries are in `bin/` (`timer`, `submount`,
-`asuid`, `fixdir`). `bin/timer` is the exact artifact verified on the target;
-the source is the maintained version.
+Prebuilt arm64 binaries are in `bin/` (`timer-eureka`, `timer-panther`,
+`submount`, `asuid`, `fixdir`). The Quest 3 binary keeps the previously
+verified constants but was rebuilt with the target gate; re-verify it on
+hardware after this release. The Quest 3S binary uses the same source with
+panther's own addresses and is selected automatically by the app.
 
 ## Quick start (after every reboot)
 
@@ -193,7 +232,11 @@ is runtime-only:
 
 ```sh
 # 1. push the payload
-adb push bin/timer bin/submount bin/asuid bin/fixdir /data/local/tmp/
+# Quest 3: push the eureka build as `timer`
+adb push bin/timer-eureka /data/local/tmp/timer
+# Quest 3S: push the panther build instead
+# adb push bin/timer-panther /data/local/tmp/timer
+adb push bin/submount bin/asuid bin/fixdir /data/local/tmp/
 adb push magisk/singularity_magisk.sh /data/local/tmp/
 adb push scripts/session.sh /data/local/tmp/
 adb push singularity-Magisk.apk /data/local/tmp/
@@ -315,7 +358,7 @@ context=u:r:shell:s0
 timer_clean.c   single-file exploit (build target)
 README.md       this file
 STATUS.md       verified run notes and handoff
-bin/            device-verified arm64 binaries (timer, submount, asuid, fixdir)
+bin/            arm64 binaries (timer-eureka, timer-panther, submount, asuid, fixdir)
 magisk/         Singularity Magisk payload (runtime, no boot patch)
 tools/          source for submount/asuid/fixdir
 scripts/        session.sh (one-shot) and verify.sh

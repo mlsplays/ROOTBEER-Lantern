@@ -14,8 +14,13 @@ New-Item -ItemType Directory -Force bin | Out-Null
 
 $common = @("--target=aarch64-linux-android34", "--sysroot=$sysroot", "-static", "-O2", "-Wall")
 
-& $cc @common -pthread timer_clean.c -o bin/timer
-if ($LASTEXITCODE -ne 0) { throw "timer build failed" }
+& $cc @common -pthread -DTARGET_EUREKA  timer_clean.c -o bin/timer-eureka
+if ($LASTEXITCODE -ne 0) { throw "timer-eureka build failed" }
+& $cc @common -pthread -DTARGET_PANTHER timer_clean.c -o bin/timer-panther
+if ($LASTEXITCODE -ne 0) { throw "timer-panther build failed" }
+# Legacy name: the Quest 3 binary, now device-gated.
+Copy-Item bin/timer-eureka bin/timer -Force -ErrorAction Stop
+if (-not (Test-Path bin/timer)) { throw "timer alias copy failed" }
 & $cc @common tools/submount.c -o bin/submount
 if ($LASTEXITCODE -ne 0) { throw "submount build failed" }
 & $cc @common tools/asuid.c -o bin/asuid
@@ -32,4 +37,4 @@ $shim = @("--target=aarch64-linux-android34", "--sysroot=$sysroot", "-shared", "
 & $cc @shim tools/librootbeer_su.c -o bin/librootbeer_su.so
 if ($LASTEXITCODE -ne 0) { throw "librootbeer_su build failed" }
 
-Write-Host "built: bin/timer bin/submount bin/asuid bin/fixdir bin/rb_daemon bin/rb_su bin/librootbeer_su.so"
+Write-Host "built: bin/timer bin/timer-eureka bin/timer-panther bin/submount bin/asuid bin/fixdir bin/rb_daemon bin/rb_su bin/librootbeer_su.so"

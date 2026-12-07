@@ -1,4 +1,4 @@
-# ROOTBEER v1.20
+# ROOTBEER v1.21
 
 ROOTBEER is an Android and Meta Quest toolkit: root management, reversible CPU
 control, authorised Frida debugging, package and mod management, diagnostics,
@@ -7,7 +7,7 @@ developer tooling and an integrated AI assistant.
 This document covers the app in `Rootbeer/`. The repository root README covers
 the Lantern root payload itself.
 
-- Version: `1.20` (`versionCode` 12)
+- Version: `1.21` (`versionCode` 13)
 - Package: `com.rootbeergroup.rootbeer`
 - minSdk 30, targetSdk 34, compileSdk 34
 - Kotlin 2.2, Jetpack Compose (Material 3), AGP 9
@@ -53,6 +53,14 @@ did not perform. The Root hub lists which operations are possible right now.
 
 The existing Lantern flow (wireless ADB pairing plus payload) lives behind
 **Open the root flow**, and the su policy manager behind **Root apps**.
+
+Two payloads ship in `assets/payload`: `timer-eureka` for the Quest 3 and
+`timer-panther` for the Quest 3S. The session asks the connected device for
+`ro.product.device`, pushes only the matching binary as `/data/local/tmp/timer`,
+and the binary itself refuses to run on the other headset (`TARGET_MISMATCH`).
+A build other than the one its addresses and slab geometry were calibrated for
+is refused with `BUILD_MISMATCH` before tracefs; it does not run an exploit
+against an uncalibrated image.
 
 ### CPU
 
@@ -180,6 +188,8 @@ No phone or headset was attached during this release build, so these are **not
 verified**:
 
 - the `su` probe on a rooted Quest and on an unrooted phone;
+- the Quest 3S payload end to end (the panther addresses are extracted from its
+  vmlinux, but no Quest 3S was attached during this build);
 - real cpufreq reads and a governor change plus restore;
 - the Frida push, digest re-check, start/stop and log tail;
 - Android installer, backup and restore flows;

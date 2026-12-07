@@ -1,5 +1,26 @@
 # ROOTBEER changelog
 
+## v1.21 — Device-specific root payloads (versionCode 13)
+
+- Split the Lantern payload into two builds from one source:
+  `timer-eureka` for the Quest 3 and `timer-panther` for the Quest 3S.
+- Quest 3 addresses are unchanged from the verified 1.20 artifact. Quest 3S
+  addresses come from its own vmlinux: allocation site `0xffffffc0082bc730`,
+  `selinux_state` `0xffffffc00a9431d8`, `sysctl_perf_event_paranoid`
+  `0xffffffc00a6ea208`.
+- Both payloads check `ro.product.device` before tracing. A mismatched payload
+  exits with `TARGET_MISMATCH` without tracing, spraying or writing.
+- A device build other than the one the addresses and slab geometry were
+  calibrated for logs `BUILD_MISMATCH` and exits 5 before tracefs. It does not
+  run with an uncalibrated image, so no write goes to a guessed address.
+- The app reads the connected device's `ro.product.device`, pushes only the
+  matching asset as `/data/local/tmp/timer`, and fails clearly on an unsupported
+  codename instead of running the Quest 3 payload everywhere.
+- `build.sh` and `build.ps1` produce both binaries; `bin/timer` remains a Quest 3
+  alias for existing scripts.
+- Quest 3S runtime is **not** device-verified in this build (no Quest 3S was
+  attached); its payload is compiled and gated but untested on hardware.
+
 ## v1.20 — The ecosystem update (versionCode 12)
 
 ### Design and navigation

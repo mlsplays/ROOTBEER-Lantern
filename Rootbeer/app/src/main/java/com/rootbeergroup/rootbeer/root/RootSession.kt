@@ -326,11 +326,38 @@ class RootSession(
             if (alreadyRooted) {
                 log("OK", "Root is already active for this boot — skipping the exploit")
             } else {
+                // Pick the payload from the device that adbd is actually running
+                // on, not from a local constant. The payload itself re-checks this
+                // and refuses to run on the other headset.
+                val deviceCodename = adb.shell("getprop ro.product.device 2>/dev/null")
+                    .output.trim()
+                val payloadBinary = when (deviceCodename) {
+                    "eureka" -> "timer-eureka"
+                    "panther" -> "timer-panther"
+                    else -> throw RootFailure(
+                        "No root payload for device '$deviceCodename'. Supported: Quest 3 " +
+                            "(eureka) and Quest 3S (panther)."
+                    )
+                }
+                log("INFO", "Payload target: $deviceCodename ($payloadBinary)")
                 _state.update { it.copy(progress = "Staging payload…") }
                 val payload = stagePayload()
-                for ((index, file) in payload.withIndex()) {
-                    log("EXEC", "Push ${file.name} (${size(file.length())}) [${index + 1}/${payload.size}]")
-                    adb.push(file, "/data/local/tmp/${file.name}")
+                val chosen = payload.firstOrNull { it.name == payloadBinary }
+                    ?: throw RootFailure(
+                        "The APK payload is missing $payloadBinary. Reinstall ROOTBEER " +
+                            "1.21 or newer."
+                    )
+                // Push exactly one timer, always as /data/local/tmp/timer, so a
+                // stale binary from an older install can never be executed.
+                val selected = payload.filter {
+                    it.name != "timer" &&
+                        it.name != "timer-eureka" &&
+                        it.name != "timer-panther"
+                } + chosen
+                for ((index, file) in selected.withIndex()) {
+                    val remoteName = if (file.name == payloadBinary) "timer" else file.name
+                    log("EXEC", "Push $remoteName (${size(file.length())}) [${index + 1}/${selected.size}]")
+                    adb.push(file, "/data/local/tmp/$remoteName")
                 }
 
                 log("EXEC", "chmod payload")
@@ -627,6 +654,13 @@ class RootSession(
                 val text = runCatching {
                     adb.shell("cat $warmupLog 2>/dev/null").output
                 }.getOrDefault("")
+                val gateLine = text.lineSequence().firstOrNull {
+                    it.contains("TARGET_MISMATCH") || it.contains("BUILD_MISMATCH")
+                }
+                if (gateLine != null) {
+                    waitForTimerExit()
+                    throw RootFailure(gateLine.removePrefix("[-] ").trim())
+                }
                 if (text.contains("kmem_alloc=") || text.contains("[ids] done")) {
                     // Let the read-only probe exit before the real exploit
                     // starts, so two timer processes never touch tracefs at once.
@@ -728,6 +762,16 @@ class RootSession(
             val early = runCatching {
                 adb.shell("cat /data/local/tmp/rootbeer_exploit.log 2>/dev/null").output
             }.getOrDefault("")
+
+            // These are deliberate refusals, not transient tracefs failures.
+            // Surface the device's own line immediately instead of waiting out
+            // the exploit window and then reporting a timeout.
+            val gateLine = early.lineSequence().firstOrNull {
+                it.contains("TARGET_MISMATCH") || it.contains("BUILD_MISMATCH")
+            }
+            if (gateLine != null) {
+                throw RootFailure(gateLine.removePrefix("[-] ").trim())
+            }
 
             // Discovery and calibration finish before any child is spawned or
             // any slab is sprayed, so a failure there can be retried safely.

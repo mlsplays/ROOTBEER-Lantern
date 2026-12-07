@@ -257,7 +257,9 @@ partition.
 | File | Purpose |
 |------|---------|
 | `timer_clean.c` | final single-file exploit (uid 0 + caps + permissive) |
-| `bin/timer` | exact device-verified left-only binary (formerly `timer_v12`) |
+| `bin/timer` | Quest 3 alias; same bytes as `bin/timer-eureka` |
+| `bin/timer-eureka` | gated Quest 3 payload (verified constants, rebuilt 2026-12-07) |
+| `bin/timer-panther` | gated Quest 3S payload (panther addresses; not yet run on hardware) |
 | `bin/submount`, `bin/asuid`, `bin/fixdir` | device-verified runtime helpers |
 | `tools/submount.c` | tmpfs `/system/bin` mirror + inode-bound `su` (`build`/`buildonly`/`rollback`) |
 | `tools/asuid.c` | drop to an app UID and exec a command |
@@ -288,7 +290,7 @@ partition.
 
 ## 2026-12-06 on-device verification (Quest 3, HorizonOS 2.10.0)
 
-- Clean-boot root session: oot_backend=magisk, su -c 'id -u' = 0,
+- Clean-boot root session: root_backend=magisk, su -c 'id -u' = 0,
   SELinux permissive, magiskd running from /debug_ramdisk.
 - Manager fix verified: PATH contains /system/bin/su and /system/bin/magisk;
   no PATH directory has an su binary without magisk, so the manager no longer
