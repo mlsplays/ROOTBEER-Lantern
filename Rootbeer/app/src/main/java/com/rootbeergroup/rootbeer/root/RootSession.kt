@@ -334,12 +334,26 @@ class RootSession(
             }.getOrDefault("")
 
             if (!probe.rooted) {
+                // Put the fallback selection in the visible error too. On a
+                // CAPS_LIMITED headset the whole point is whether the daemon
+                // chose a writable socket and started; without these values
+                // the UI message is indistinguishable from the old failure.
+                if (verified.isNotBlank()) {
+                    verified.lineSequence().forEach { log("WARN", it) }
+                }
+                val daemonDiag = verified.lineSequence()
+                    .filter {
+                        it.startsWith("daemon_sock=") ||
+                            it.startsWith("daemon_spare=") ||
+                            it.startsWith("root_backend=")
+                    }
+                    .distinct()
+                    .joinToString(" ")
                 val capsHint = if (verified.contains("CAPS_LIMITED")) {
                     " The exploit landed uid 0 without CAP_DAC_OVERRIDE, so Magisk could not " +
                         "bootstrap and the uid-0 fallback daemon had to take over. The daemon " +
-                        "also did not answer its socket on this run (see daemon_sock=/bind " +
-                        "errors above). Reboot and retry; if it repeats, this headset's SELinux " +
-                        "policy is blocking the fallback socket."
+                        "did not answer its socket on this run; check the bind errors in the " +
+                        "daemon log below."
                 } else {
                     ""
                 }
@@ -347,7 +361,9 @@ class RootSession(
                     "Root did not come up: magiskd='${probe.magiskd.ifBlank { "none" }}', " +
                         "SELinux='${probe.enforce.ifBlank { "?" }}', " +
                         "/system/bin/su=${if (probe.suPath.isNotBlank()) "present" else "missing"}, " +
-                        "su uid='${probe.suUid.ifBlank { "none" }}'.$capsHint" +
+                        "su uid='${probe.suUid.ifBlank { "none" }}'." +
+                        (if (daemonDiag.isNotBlank()) " $daemonDiag." else "") +
+                        capsHint +
                         " See /data/local/tmp/session.log and /data/local/tmp/rootbeer_daemon.log."
                 )
             }

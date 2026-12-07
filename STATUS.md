@@ -416,6 +416,11 @@ partition.
   binds its socket, and coexists with a working Magisk `su -c id -u` → 0.
 - `rb_daemon`/`rb_su` rebuilt with NDK r28 for arm64/API 34 and re-pushed as
   payload assets.
+- The app now copies the session's `daemon_sock=` / `daemon_spare=` /
+  `root_backend=` lines into the visible log and appends them to the
+  "Root did not come up" message. A Quest 3S failure therefore names the socket
+  it tried and whether the spare started, without needing to pull
+  `/data/local/tmp/session.log`.
 
 ### In-app OTA updater (V1.1)
 
@@ -463,7 +468,7 @@ partition.
 
 - `dist/Rootbeer-1.1-release.apk` (signed, not debuggable, 10 payload assets,
   `versionCode 2`, `versionName 1.1`)
-- SHA-256 `AF298AFDEE7E724F35579DDD969469B3E93DF27BBC4E452D3D7D993234B5F3AC`
+- SHA-256 `0EC5464343434FD7B53D90945C7F176322C01EBFD8C4DC22CFBF30B98F9C89F9`
 - certificate SHA-256 `91a32341965a65ddf08b11250cc9457c1896a2d950b26c89c383bd4b0c78e00d`
 - Payload asset hashes: `rb_daemon 4D9E3F7D8ACAC53D…`,
   `rb_su CB609C7E040A10CD…` (SHA-256 prefixes).
@@ -471,7 +476,7 @@ partition.
   <https://github.com/mlsplays/ROOTBEER-Lantern/releases/tag/1.1>
 - Verified through the public API: `releases/latest` returns tag `1.1`, the
   asset is `uploaded`, its GitHub digest is
-  `sha256:af298afdee7e724f35579ddd969469b3e93df27bbc4e452d3d7d993234b5f3ac`
+  `sha256:0ec5464343434fd7b53d90945c7f176322c01ebfd8c4dc22cfbf30b98f9c89f9`
   (matching the local file), and a ranged fetch returns HTTP 206 with a `PK`
   header. Older installs see the release on the next app open.
 - The same repository briefly gained a separate `1.01` release pointing at the
