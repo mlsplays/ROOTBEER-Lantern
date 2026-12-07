@@ -8,6 +8,9 @@
     <!-- The root-apps screen lists every installed user app, not just ones
          that expose a launcher activity. -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <!-- In-app OTA updates: download the signed release APK and hand it to the
+         package installer. The platform still enforces the signing identity. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:name=".RootbeerApp"
@@ -29,6 +32,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.updates"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
     </application>
 </manifest>

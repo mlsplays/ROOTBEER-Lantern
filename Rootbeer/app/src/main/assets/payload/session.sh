@@ -155,12 +155,42 @@ grep ' /system/bin ' /proc/self/mountinfo 2>&1
 # still run root commands instead of failing outright.
 DAEMON=/data/local/tmp/rb_daemon
 RBSU=/data/local/tmp/rb_su
+DLOG=/data/local/tmp/rootbeer_daemon.log
 FALLBACK=none
+
+# The root child has no CAP_DAC_OVERRIDE, so it can only create the socket in a
+# directory where uid 0 has the "other" write bit. Prefer /data/local/tmp (the
+# app widens it to 0777), then the app-created 0777 subdirectory, then /dev.
+# Never rely on chown/chmod of the socket: those need CAP_CHOWN/CAP_FOWNER.
+SOCK=
+for d in /data/local/tmp /data/local/tmp/rb /dev; do
+  if [ -w "$d" ]; then
+    if [ "$d" = /dev ]; then SOCK=/dev/rootbeer_daemon.sock
+    else SOCK=$d/rootbeer_daemon.sock; fi
+    break
+  fi
+done
+[ -n "$SOCK" ] && export RB_SOCK="$SOCK"
+echo "daemon_sock=${SOCK:-none}"
+
+# Start the uid-0 daemon even when Magisk works: it costs one process but
+# survives a magiskd that dies after this script exits, so the app still has a
+# uid-0 backend. It is never used while Magisk's su answers.
+DAEMON_STARTED=no
+if [ -x "$DAEMON" ] && [ -x "$RBSU" ]; then
+  : > "$DLOG" 2>/dev/null
+  chmod 666 "$DLOG" 2>/dev/null
+  # rb_daemon double-forks and calls setsid() itself, so no outer setsid is
+  # needed (and an outer setsid fails with EPERM if this shell is already a
+  # process-group leader).
+  LD_PRELOAD= "$DAEMON" >>"$DLOG" 2>&1 < /dev/null &
+  DAEMON_STARTED=yes
+fi
+
 if [ -x /system/bin/su ] && timeout 10 /system/bin/su -c 'id -u' 2>/dev/null | grep -qx 0; then
   FALLBACK=magisk
-elif [ -x "$DAEMON" ] && [ -x "$RBSU" ]; then
-  echo "Magisk su is not usable; starting the uid-0 fallback daemon"
-  setsid "$DAEMON" >/dev/null 2>&1 < /dev/null &
+elif [ "$DAEMON_STARTED" = yes ]; then
+  echo "Magisk su is not usable; waiting for the uid-0 fallback daemon"
   i=0
   while [ "$i" -lt 25 ]; do
     if "$RBSU" -c 'id -u' 2>/dev/null | grep -qx 0; then
@@ -171,12 +201,22 @@ elif [ -x "$DAEMON" ] && [ -x "$RBSU" ]; then
     i=$((i + 1))
   done
   if [ "$FALLBACK" = daemon ]; then
-    echo "fallback daemon ready at /data/local/tmp/rootbeer_daemon.sock"
+    echo "fallback daemon ready at ${SOCK:-default socket}"
   else
-    echo "WARNING: fallback daemon did not answer"
+    echo "WARNING: fallback daemon did not answer (socket=${SOCK:-default})"
+    echo "----- rootbeer_daemon.log -----"
+    cat "$DLOG" 2>/dev/null
+    echo "----- daemon paths -----"
+    ls -l "$DAEMON" "$RBSU" "$SOCK" 2>&1
+    echo "----- daemon pids -----"
+    pidof rb_daemon 2>&1
   fi
+else
+  echo "WARNING: fallback daemon binaries are missing or not executable"
+  ls -l "$DAEMON" "$RBSU" 2>&1
 fi
 echo "root_backend=$FALLBACK"
+[ "$DAEMON_STARTED" = yes ] && echo "daemon_spare=started"
 
 # --- Magisk Superuser list ---------------------------------------------------
 # The su prompt activity cannot render on this VR headset: it opens as a 1x1
@@ -239,6 +279,7 @@ mgr=$(pm list packages 2>/dev/null | sed -n 's/^package://p' | grep -i magisk | 
   echo "enforce=$(cat /sys/fs/selinux/enforce 2>/dev/null)"
   echo "su_path=$(test -e /system/bin/su && echo present || echo missing)"
   echo "root_backend=$FALLBACK"
+  echo "daemon_sock=${SOCK:-none}"
   echo "manager=$mgr"
 } > "$RESULT" 2>/dev/null
 chmod 666 "$RESULT" 2>/dev/null

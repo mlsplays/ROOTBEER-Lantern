@@ -69,6 +69,7 @@ import com.rootbeergroup.rootbeer.RootbeerApp
 import com.rootbeergroup.rootbeer.adb.AdbState
 import com.rootbeergroup.rootbeer.data.AppSettings
 import com.rootbeergroup.rootbeer.root.RootSession
+import com.rootbeergroup.rootbeer.update.Updater
 import kotlinx.coroutines.launch
 
 @Composable
@@ -78,6 +79,10 @@ fun RootScreen(
     adbState: AdbState,
     rootState: RootSession.UiState,
     snackbarHostState: SnackbarHostState,
+    updateState: Updater.State,
+    onCheckUpdate: () -> Unit,
+    onDownloadUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
     onOpenApps: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -149,6 +154,22 @@ fun RootScreen(
             },
             onOpenMagisk = { openMagiskApp(context) },
         )
+
+        if (updateState.shouldShowOnRoot()) {
+            SectionCard(
+                title = "App update",
+                subtitle = "Downloaded from github.com/mlsplays/ROOTBEER-Lantern.",
+            ) {
+                UpdateStatus(
+                    state = updateState,
+                    currentVersion = app.updater.currentVersion(),
+                    onCheck = onCheckUpdate,
+                    onDownload = onDownloadUpdate,
+                    onInstall = onInstallUpdate,
+                    onOpenReleases = { app.updater.openReleases() },
+                )
+            }
+        }
 
         AdbCard(
             settings = settings,

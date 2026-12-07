@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import com.rootbeergroup.rootbeer.data.Accent
 import com.rootbeergroup.rootbeer.data.AppSettings
 import com.rootbeergroup.rootbeer.data.ThemeMode
+import com.rootbeergroup.rootbeer.update.Updater
 
 @Composable
 fun SettingsScreen(
@@ -55,6 +56,12 @@ fun SettingsScreen(
     onUpdate: ((AppSettings) -> AppSettings) -> Unit,
     onOpenWirelessSettings: () -> Unit,
     onForgetKey: () -> Unit,
+    updateState: Updater.State,
+    currentVersion: String,
+    onCheckUpdate: () -> Unit,
+    onDownloadUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
+    onOpenReleases: () -> Unit,
 ) {
     var showForgetDialog by remember { mutableStateOf(false) }
     var hostText by remember(settings.adbHost) { mutableStateOf(settings.adbHost) }
@@ -235,8 +242,22 @@ fun SettingsScreen(
         }
 
         SectionCard(
+            title = "Updates",
+            subtitle = "Rootbeer checks GitHub on launch. This button checks again now.",
+        ) {
+            UpdateStatus(
+                state = updateState,
+                currentVersion = currentVersion,
+                onCheck = onCheckUpdate,
+                onDownload = onDownloadUpdate,
+                onInstall = onInstallUpdate,
+                onOpenReleases = onOpenReleases,
+            )
+        }
+
+        SectionCard(
             title = "About",
-            subtitle = "Rootbeer · com.rootbeergroup.rootbeer",
+            subtitle = "Rootbeer · com.rootbeergroup.rootbeer · V$currentVersion",
         ) {
             Text(
                 text = "CVE-2026-98260 · Quest 3 / Quest 3S · HorizonOS 2.10",

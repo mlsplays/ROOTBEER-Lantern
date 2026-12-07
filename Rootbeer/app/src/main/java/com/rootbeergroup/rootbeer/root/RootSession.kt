@@ -242,12 +242,24 @@ class RootSession(
         }
         val magiskRooted = suUid == "0" ||
             (magiskd.isNotBlank() && enforce == "0" && suVisible)
+        // The fallback daemon is started near the end of session.sh; give it a
+        // few seconds to finish binding before calling the run a failure. rb_su
+        // walks every candidate socket path, so this covers the 0777 subdir and
+        // the /dev fallback used when CAP_DAC_OVERRIDE is missing.
         val daemonUid = if (magiskRooted) {
             ""
         } else {
-            runCatching {
-                adb.shell("/data/local/tmp/rb_su -c 'id -u' 2>/dev/null").output.trim()
-            }.getOrDefault("")
+            var uid = ""
+            for (attempt in 1..DAEMON_PROBE_ATTEMPTS) {
+                uid = runCatching {
+                    adb.shell(
+                        "timeout 8 /data/local/tmp/rb_su -c 'id -u' 2>/dev/null"
+                    ).output.trim()
+                }.getOrDefault("")
+                if (uid == "0") break
+                if (attempt < DAEMON_PROBE_ATTEMPTS) delay(1_500)
+            }
+            uid
         }
         val rooted = magiskRooted || daemonUid == "0"
         return RootProbe(rooted, magiskd, enforce, suPath, suUid, daemonUid)
@@ -257,7 +269,7 @@ class RootSession(
         _state.value = UiState(phase = Phase.ROOTING)
         try {
             val s = settings.state.value
-            log("INFO", "Rootbeer engine 1.0 — CVE-2026-98260")
+            log("INFO", "Rootbeer engine ${appVersion()} — CVE-2026-98260")
             log("INFO", "Target: ${Build.MODEL} (${Build.DEVICE}) · API ${Build.VERSION.SDK_INT}")
 
             var adbState = adb.state.value
@@ -315,16 +327,19 @@ class RootSession(
             }.getOrDefault("")
             val verified = runCatching {
                 adb.shell(
-                    "grep -hE '^(uid=0|init_su_rc=|SESSION_DONE|payload_rc=|CAPS_LIMITED)' " +
+                    "grep -hE '^(uid=0|init_su_rc=|SESSION_DONE|payload_rc=|CAPS_LIMITED|" +
+                        "daemon_sock=|daemon_spare=|root_backend=)' " +
                         "/data/local/tmp/session.log /debug_ramdisk/rootbeer_session.log 2>/dev/null"
                 ).output.trim()
             }.getOrDefault("")
 
             if (!probe.rooted) {
                 val capsHint = if (verified.contains("CAPS_LIMITED")) {
-                    " The exploit landed uid 0 without CAP_DAC_OVERRIDE, the payload could " +
-                        "not bootstrap Magisk, and the fallback daemon did not answer. Reboot " +
-                        "and retry; if it repeats, this headset needs a different exploit build."
+                    " The exploit landed uid 0 without CAP_DAC_OVERRIDE, so Magisk could not " +
+                        "bootstrap and the uid-0 fallback daemon had to take over. The daemon " +
+                        "also did not answer its socket on this run (see daemon_sock=/bind " +
+                        "errors above). Reboot and retry; if it repeats, this headset's SELinux " +
+                        "policy is blocking the fallback socket."
                 } else {
                     ""
                 }
@@ -332,8 +347,8 @@ class RootSession(
                     "Root did not come up: magiskd='${probe.magiskd.ifBlank { "none" }}', " +
                         "SELinux='${probe.enforce.ifBlank { "?" }}', " +
                         "/system/bin/su=${if (probe.suPath.isNotBlank()) "present" else "missing"}, " +
-                        "su uid='${probe.suUid.ifBlank { "none" }}'.$capsHint " +
-                        "See /data/local/tmp/session.log."
+                        "su uid='${probe.suUid.ifBlank { "none" }}'.$capsHint" +
+                        " See /data/local/tmp/session.log and /data/local/tmp/rootbeer_daemon.log."
                 )
             }
             if (verified.isNotBlank()) verified.lineSequence().forEach { log("INFO", it) }
@@ -546,12 +561,21 @@ class RootSession(
         // directory, so make it writable and pre-create the logs 0666 here.
         // Logging then never depends on the exploit's capability set, and a
         // capability failure stays visible instead of killing the session.
+        //
+        // Also pre-create a 0777 subdirectory for the fallback daemon's socket:
+        // a uid-0 process without CAP_DAC_OVERRIDE can still create it there
+        // because uid 0 falls into the directory's "other" permission class,
+        // which needs no capability. This keeps the fallback usable even if
+        // widening /data/local/tmp itself is refused by the filesystem.
         adb.shell(
             "chmod 0777 /data/local/tmp 2>/dev/null; " +
+                "mkdir -p /data/local/tmp/rb 2>/dev/null; " +
+                "chmod 0777 /data/local/tmp/rb 2>/dev/null; " +
                 "rm -f /data/local/tmp/session.log /data/local/tmp/rootbeer_exploit.log " +
                 "/data/local/tmp/rootbeer_result; " +
                 ": > /data/local/tmp/session.log; chmod 0666 /data/local/tmp/session.log; " +
-                ": > /data/local/tmp/rootbeer_result; chmod 0666 /data/local/tmp/rootbeer_result"
+                ": > /data/local/tmp/rootbeer_result; chmod 0666 /data/local/tmp/rootbeer_result; " +
+                ": > /data/local/tmp/rootbeer_daemon.log; chmod 0666 /data/local/tmp/rootbeer_daemon.log"
         )
         log(
             "EXEC",
@@ -748,6 +772,10 @@ class RootSession(
         }
     }
 
+    private fun appVersion(): String = runCatching {
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName
+    }.getOrNull().orEmpty().ifBlank { "1.1" }
+
     private fun size(bytes: Long): String = when {
         bytes >= 1024 * 1024 -> String.format(Locale.US, "%.1f MB", bytes / 1024.0 / 1024.0)
         bytes >= 1024 -> "${bytes / 1024} KB"
@@ -768,6 +796,7 @@ class RootSession(
         private const val FLOW_TIMEOUT_MS = 10 * 60_000L
         private const val EXPLOIT_WINDOW_MS = 4 * 60_000L
         private const val EXPLOIT_ATTEMPTS = 2
+        private const val DAEMON_PROBE_ATTEMPTS = 3
         private const val WARMUP_ATTEMPTS = 2
         private const val WARMUP_WINDOW_MS = 25_000L
         private const val BOOT_SETTLE_SECONDS = 75.0

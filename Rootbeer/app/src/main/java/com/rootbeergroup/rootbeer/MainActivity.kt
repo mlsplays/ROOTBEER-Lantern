@@ -67,6 +67,7 @@ class MainActivity : ComponentActivity() {
             val settings by app.settings.state.collectAsState()
             val adbState by app.adb.state.collectAsState()
             val rootState by app.rootSession.state.collectAsState()
+            val updateState by app.updater.state.collectAsState()
 
             RootbeerTheme(mode = settings.themeMode, accent = settings.accent) {
                 val context = LocalContext.current
@@ -78,6 +79,8 @@ class MainActivity : ComponentActivity() {
 
                 LaunchedEffect(Unit) {
                     app.rootSession.recoverOrphaned()
+                    // Check the GitHub release channel on every app open.
+                    app.updater.check()
                 }
 
                 LaunchedEffect(screen) {
@@ -181,6 +184,22 @@ class MainActivity : ComponentActivity() {
                                         snackbarHostState.showSnackbar("ADB key forgotten")
                                     }
                                 },
+                                updateState = updateState,
+                                currentVersion = app.updater.currentVersion(),
+                                onCheckUpdate = { app.updater.check() },
+                                onDownloadUpdate = { app.updater.download() },
+                                onInstallUpdate = {
+                                    if (app.updater.install() ==
+                                        com.rootbeergroup.rootbeer.update.Updater.InstallResult.NEEDS_PERMISSION
+                                    ) {
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar(
+                                                "Allow Rootbeer to install apps, then tap Install again"
+                                            )
+                                        }
+                                    }
+                                },
+                                onOpenReleases = { app.updater.openReleases() },
                             )
                             "apps" -> AppsScreen(
                                 app = app,
@@ -192,6 +211,20 @@ class MainActivity : ComponentActivity() {
                                 adbState = adbState,
                                 rootState = rootState,
                                 snackbarHostState = snackbarHostState,
+                                updateState = updateState,
+                                onCheckUpdate = { app.updater.check() },
+                                onDownloadUpdate = { app.updater.download() },
+                                onInstallUpdate = {
+                                    if (app.updater.install() ==
+                                        com.rootbeergroup.rootbeer.update.Updater.InstallResult.NEEDS_PERMISSION
+                                    ) {
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar(
+                                                "Allow Rootbeer to install apps, then tap Install again"
+                                            )
+                                        }
+                                    }
+                                },
                                 onOpenApps = { screen = "apps" },
                             )
                         }

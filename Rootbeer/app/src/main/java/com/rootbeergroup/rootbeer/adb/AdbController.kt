@@ -349,32 +349,45 @@ class AdbController(context: Context, private val settings: SettingsStore) {
     suspend fun push(local: File, remotePath: String) = withContext(Dispatchers.IO) {
         val m = activeManager()
         val size = local.length()
-        Log.d(TAG, "push: $remotePath ($size bytes)")
+        // Never open the final path for writing. `adb push` of a payload that is
+        // currently executing (`timer` from a previous run that is parked on
+        // purpose) fails with ETXTBSY ("Text file busy"). Write a sibling
+        // instead, then rename it over the target: rename(2) replaces the
+        // directory entry atomically and the running process keeps its old
+        // inode, so a parked exploit is never killed or corrupted.
+        val temp = "$remotePath.part"
+        Log.d(TAG, "push: $remotePath ($size bytes) via $temp")
         var last: Exception? = null
 
         // `head -c <size>` reads exactly the bytes we stream over the shell's
         // stdin, so the command terminates without an out-of-band EOF. A
         // watchdog closes the stream if the blocking write stalls, which the
         // old code could do forever; the size check then catches short writes.
-        for (attempt in 1..2) {
+        for (attempt in 1..PUSH_ATTEMPTS) {
             try {
-                shellPush(m, local, remotePath, size, PUSH_TIMEOUT_MS)
-                val written = remoteSize(remotePath)
-                if (written == size) {
-                    Log.d(TAG, "push: $remotePath ok ($written bytes)")
-                    return@withContext
+                shellPush(m, local, temp, size, PUSH_TIMEOUT_MS)
+                val written = remoteSize(temp)
+                if (written != size) {
+                    throw IOException("push $temp wrote ${written ?: "?"} of $size bytes")
                 }
-                throw IOException("push $remotePath wrote ${written ?: "?"} of $size bytes")
+                val moved = shell("mv -f $temp $remotePath 2>&1; echo __rb_mv__=\$?").output
+                if (!moved.contains("__rb_mv__=0")) {
+                    throw IOException("push $remotePath could not replace the target: ${moved.trim()}")
+                }
+                Log.d(TAG, "push: $remotePath ok ($written bytes)")
+                return@withContext
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 last = e
                 Log.w(TAG, "push attempt $attempt failed", e)
-                runCatching { shell("rm -f $remotePath") }
+                runCatching { shell("rm -f $temp") }
+                if (attempt < PUSH_ATTEMPTS) kotlinx.coroutines.delay(700L)
             }
         }
         throw IOException(
-            "push $remotePath failed: ${last?.message ?: last?.javaClass?.simpleName ?: "unknown"}",
+            "push $remotePath failed after $PUSH_ATTEMPTS attempts: " +
+                "${last?.message ?: last?.javaClass?.simpleName ?: "unknown"}",
             last,
         )
     }
@@ -542,5 +555,6 @@ class AdbController(context: Context, private val settings: SettingsStore) {
         private const val TAG = "RootbeerAdb"
         private const val LOOPBACK = "127.0.0.1"
         private const val PUSH_TIMEOUT_MS = 180_000L
+        private const val PUSH_ATTEMPTS = 3
     }
 }
