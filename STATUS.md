@@ -550,6 +550,17 @@ answer", and stops a stale `/system/bin` mirror from reporting false success.
   - `session.sh` `BAB8C4F5E675E4F68C177897ECF747238B33D2AEF33C25A2E9B300A79726134F`
   - `rb_daemon` `FEA8B579CBCBCD86E76EB482A62D1FFC2252B64B6EB9E03307497F419CB00C06`
   - `rb_su` `F4C2C6F8C2B1EE21E1F8E4DCA44637F281742F982A8C90B98238300AE882F8E7`
+- `dist/Rootbeer-1.11-release.apk` (signed, not debuggable, `versionCode 3`,
+  `versionName 1.11`, 70,678,769 bytes),
+  SHA-256 `F366B4BEBBC1B28D89E8EDFEFBC97A0F1F19F915B62134EC7A0A2ADD3A976E72`,
+  certificate SHA-256 `91a32341965a65ddf08b11250cc9457c1896a2d950b26c89c383bd4b0c78e00d`.
+- Published as GitHub release `1.11` with `Rootbeer-1.11-release.apk` attached:
+  <https://github.com/mlsplays/ROOTBEER-Lantern/releases/tag/1.11>
+- Verified through the public API: `releases/latest` returns tag `1.11`, the
+  asset is `uploaded`, and its GitHub digest is
+  `sha256:f366b4bebbc1b28d89e8edfefbc97a0f1f19f915b62134ec7a0a2add3a976e72`
+  (matching the local file). The release APK was installed on the headset and
+  the app logged `RootbeerUpdate: latest=1.11 current=1.11 apk=true`.
 - Known gap: the Quest 3S `q3s_*` DirtyFrag targets in the research tree are
   not bundled in V1.11. The device chooser was deferred so this release keeps
   the verified CVE-2026-98260 path only; it must not run the Q3S method on a
