@@ -1,5 +1,196 @@
 # ROOTBEER changelog
 
+## v1.28 — native root-tool compatibility (versionCode 20)
+
+- Rootbeer now publishes `/data/local/tmp/su` as a symlink to the verified
+  `/system/bin/su` when Magisk is the backend and the mirror answers Rootbeer's
+  own app UID, and the root supervisor restores it at start or after a mirror
+  rebuild if it is missing. Quest Tools and several native patchers look for that
+  exact path; when it is absent they run file operations as their own app UID,
+  so copying another app's private `/data/app/.../lib/<abi>/*.so` fails with
+  `cp: ...: Permission denied` even on a rooted headset. The link is not
+  created for a daemon-only session. A `su` staged by another tool is left
+  untouched; only a byte-identical copy of Magisk's su (which Magisk rejects for
+  app UIDs) is moved to `/data/local/tmp/su.rootbeer-bak` and replaced with the
+  inode-identical link. It still uses Magisk's per-app policy, so the tool needs
+  an Allow row.
+- Bumped to `versionName` 1.28 / `versionCode` 20. Build, unit tests and lint
+  pass; the path was not exercised against Quest Tools (closed-source and
+  discontinued) or another native tool on a headset in this change.
+
+## v1.27 — steadier runtime root and a working Frida backend (versionCode 19)
+
+- Added a 12-hour detached root supervisor (`scripts/guard.sh`). A runtime-only
+  root used to stay broken until the next exploit run when `magiskd` died or
+  when it restarted at a new inode: the in-memory `/system/bin/su` mirror kept
+  pointing at the old `magisk64`, so every app's `su` failed Magisk's
+  `is_client()` check even though root `su` still worked. The guard restarts
+  `magiskd` (permissive boots, after the bootstrap window), rebuilds the mirror
+  only while `magiskd` is alive, and re-seeds newly installed apps as Deny so
+  their first `su` cannot block on the VR prompt that never renders. It never
+  writes a partition and never restarts zygote. Entering the root flow on an
+  already-rooted boot now pushes and arms the supervisor too, so upgrading the
+  app does not have to wait for the next reboot.
+- The root flow now refuses to launch a second exploit while a `timer` process
+  from an earlier attempt is still parked. That process deliberately holds a
+  failed-plant zombie; re-running the exploit in the same boot can drive the
+  stale erase into live memory and panic the kernel. The error tells the user to
+  reboot instead.
+- Fixed frida-server being started, stopped and removed as the adb shell user.
+  A shell-owned server cannot attach to other apps and cannot be signalled by
+  the shell (so Stop silently left it running). Start now uses a root backend
+  and verifies the real uid and capability set. The app probes `CapEff` rather
+  than assuming a backend: on the attached Quest 3 both the Rootbeer daemon and
+  a Magisk-launched server kept `CAP_SYS_PTRACE`, so the daemon is preferred for
+  its no-prompt path and is the fallback where Magisk is limited. The screen
+  shows the backend and a ROOT + PTRACE / LIMITED badge, and **Restart as root**
+  relaunches a limited server on the best backend.
+- Bumped to `versionName` 1.27 / `versionCode` 19; added capability unit tests.
+  The new guard and Frida launcher are build- and unit-checked but not yet run
+  on a headset.
+
+## v1.26 — easier navigation and spoken Rooty replies (versionCode 18)
+
+- Navigation labels are always visible. The phone bottom bar now keeps the five
+  primary destinations and its top-bar menu opens all seven screens, while the
+  wide-screen rail keeps every destination labelled. Home links Developer Hub
+  and Settings directly.
+- Rooty reads answers aloud by default for typed and spoken questions. The
+  speaker button beside the Rooty chip now controls all voice output: it mutes
+  answers and action confirmations and stops the sentence already playing.
+- Text-to-speech now detects a disabled or missing system engine. Some Meta
+  headsets disable TTS by device configuration; the UI reports that clearly and
+  releases the hands-free listener instead of staying on "Speaking…".
+
+## v1.25 — Current 2.10 kernel, reliable fallback, resilient Magisk (versionCode 17)
+
+- Added the current 2.10 OTA kernel `5.10.252-g5f77d6a0d7d3` as a calibrated
+  profile for both headsets. The image was extracted from the public
+  `4183210021300610` (Quest 3S) and `53145330033300520` (Quest 3) payloads; its
+  `do_timer_create`, `selinux_state` and `sysctl_perf_event_paranoid` addresses
+  are identical to the previously verified `5.10.252-g6deb404545b9` image. The
+  old `KERNEL_MISMATCH` refusal on current firmware is gone; unverified kernels
+  are still refused.
+- Fixed the uid-0 fallback daemon disappearing on enforcing builds. `session.sh`
+  forced `RB_SOCK=@rootbeer_daemon`, which made `rb_daemon` try only the abstract
+  socket; when SELinux denied that bind the daemon exited and no backend was
+  left. The daemon now treats `RB_SOCK` as a preference and always falls through
+  to `/data/local/tmp`, `/data/local/tmp/rb` and `/dev`, and the session clears
+  stale daemons/sockets and retries the writable path once.
+- Kept the fallback alive longer and made it start even when the first probe is
+  slow: the detached guard now runs for 30 minutes and retries the same bind
+  paths without forcing the abstract socket.
+- Stopped reporting root from a live `magiskd` alone. The app now requires a real
+  `su -c 'id -u'` result of 0 (or the uid-0 daemon), so a dead su prompt or a
+  stale mirror no longer shows a false success that breaks on the first root
+  action.
+- Made Magisk bootstrap idempotent and self-healing: it verifies the daemon,
+  tmpfs, DB, manager and prompt shim before trusting an existing install;
+  otherwise it kills the stale daemon and repairs. `post-fs-data` is retried
+  once, daemon starts wait asynchronously, and a daemon that dies after the boot
+  stages is restarted instead of being reported as up.
+- The session makes one last `su`/daemon probe before falling back and records
+  `daemon_guard`; it also tries `setenforce 0` when the caps path could not clear
+  the SELinux flag. If a stale `magiskd` was still alive when the session
+  checked `/data/adb`, the payload now repeats the write test after stopping it
+  and mounts the private tmpfs there, so the reported `cannot mkdir
+  /data/adb/magisk` path cannot recur through that race.
+- Magisk's health check now proves a write to its settings table, not just a
+  `SELECT`, so a read-only `magisk.db` is repaired instead of being reported as
+  healthy. The UI also reuses one root probe per screen, and `daemon_sock=`
+  reports the socket the daemon actually chose.
+- Fixed the app-UID verification hang found on hardware: the unrenderable VR su
+  prompt blocked `asuid <app> su -c 'id -u'` even though magiskd was healthy.
+  The session now writes Rootbeer's own UID as Allow before that check and uses
+  `timeout -k` for prompt-capable calls, so the session reaches `SESSION_DONE`.
+- Verified on the attached Quest 3 (`53145330026600520`, kernel
+  `5.10.252-g6deb404545b9`): `payload_rc=0`, `SESSION_DONE`, SELinux permissive,
+  `magiskd` up, `root_backend=magisk`, app-UID `su -c 'id -u'` = 0, and the uid-0
+  spare daemon answered. The 5f77 Quest 3 image and Quest 3S still need the same
+  hardware run; their symbols and gate are verified but no 5f77 device was
+  attached.
+- Bumped to `versionName` 1.25 / `versionCode` 17. Payload binaries and scripts
+  rebuilt/normalized; 42 JVM tests and lint are run in the build check.
+
+## v1.24 — Latest builds and typed Rooty actions (versionCode 16)
+
+- Root payloads now gate on `ro.product.device` plus the kernel release
+  (`5.10.252-g6deb404545b9`) instead of the OS incremental. The OS build is
+  logged but is not the gate. The Quest 3S reference is updated to
+  `4183210021300610`; newer system builds with the calibrated kernel are
+  accepted, and a different kernel is refused with `KERNEL_MISMATCH` before
+  tracefs.
+- Fixed the CRLF payload scripts. `session.sh` shipped a
+  `#!/system/bin/sh\r` shebang, so the exploit's root child (already uid 0)
+  failed with ENOENT and no session ran. The scripts are LF in the repository,
+  `.gitattributes` keeps them LF, and staging strips CR from `.sh` assets so
+  an APK built from a CRLF checkout still works.
+- Rooty's 25 actions now work from typed chat as well as voice: "open settings"
+  or "Hey Rooty, open settings" executes locally instead of being sent to the
+  model, and "stop" works while an answer is streaming. Questions are still
+  answered by the model, which now receives the action list and is told it
+  cannot execute any of them.
+- Verified on the attached Quest 3: the rebuilt payload passes the kernel gate,
+  `ids` discovery completes, and the normalized `session.sh` passes
+  `sh -n` with a valid shebang. Full root was not rerun because the previous
+  run left parked timer processes; reboot before the next attempt. The Quest 3S
+  gate could not be run (no 3S attached).
+
+## v1.23 — Rooty voice assistant (versionCode 15)
+
+- Added **Rooty**, the assistant's name and optional voice mode. Turn on the
+  Rooty chip in Chat and say "Hey Rooty, <action>"; replies are spoken with the
+  system text-to-speech voice, and Stop speaking ends a long answer.
+- 25 actions: open Home, Mods, Root, Tools, Developer Hub, Settings or Rooty;
+  new / clear conversation; stop; copy, read or repeat the last answer; connect
+  / disconnect ADB; check root; open / cancel the root flow; open root apps;
+  open the CPU governor; export diagnostics; check for updates; open wireless
+  settings; read device status; and help. Common phrasings such as "open the
+  settings", "go to root" and "show me the status" are accepted.
+- Unrecognised speech after the wake phrase becomes a normal assistant question,
+  and "how do I open root?" is a question rather than a command. The parser is
+  unit-tested for the wake phrase, longest-alias precedence, natural phrasings
+  and all 25 actions.
+- Voice is app-level only and has no privileged channel: "open the root flow"
+  only navigates, so the flow's connected gate and Start button still decide
+  whether rooting begins, and no spoken text is executed. Listening is limited
+  to the open AI screen with the microphone permission granted; it pauses while
+  Rooty speaks, on app background, and stops when the screen closes.
+- Uses the device's `SpeechRecognizer` and text-to-speech services. If the
+  headset has no recognition service the UI reports it and typed chat is
+  unaffected.
+- The microphone permission and a `RecognitionService` package-visibility query
+  were added. This build was not verified on a headset (none attached), so
+  speech recognition and playback remain on-device checks.
+
+## v1.22 — Payload selection and free-model assistant (versionCode 14)
+
+- Renamed the two root payloads: `Lantern-3` (Quest 3 / `eureka`) and
+  `Lantern-3s` (Quest 3S / `panther`). Same source, same per-device addresses.
+- Added a root payload selector (Auto / Lantern-3 / Lantern-3s) to Root →
+  Supported root settings and Settings → Root behaviour. Auto keeps reading
+  `ro.product.device`; an explicit choice that contradicts it fails before the
+  push, and the binary still refuses a wrong device or build itself.
+- The root flow streams the exploit's own output and logs a heartbeat every
+  45 s, so a long run no longer looks frozen. A process that disappears without
+  `SESSION_DONE` is reported immediately instead of after the four-minute
+  window, and the Root card gains a Cancel action that never kills the
+  detached exploit.
+- The assistant now uses OpenRouter only (`https://openrouter.ai/api/v1`).
+  OpenAI, Groq, Ollama and custom-endpoint presets were removed, and existing
+  installs migrate their endpoint and model once.
+- Added a catalogue of free OpenRouter models sorted by context window
+  (Nemotron 3 Ultra, Particle-1, Nemotron 3.5 Super VL, Nemotron 3.5 Lightning,
+  Flint, Gemma 4 31B, the free router), with a runtime refresh from `/models`.
+- Reasoning tokens are surfaced in the chat bubble, and the HTTP timeouts were
+  raised for slow reasoning models.
+- A key can be baked in from the untracked `local.properties` entry
+  `openrouter.key`; a key saved in Setup overrides it. The key is never written
+  to the repository or to diagnostic reports.
+- Nothing was verified on a headset in this build (no Quest 3 or Quest 3S was
+  attached); payload selection, the streamed log and the AI request were
+  compile-checked only.
+
 ## v1.21 — Device-specific root payloads (versionCode 13)
 
 - Split the Lantern payload into two builds from one source:

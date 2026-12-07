@@ -143,6 +143,7 @@ fun RootScreen(
                 pairDialogKey++
                 showPairDialog = true
             },
+            onCancel = { app.rootSession.cancel() },
             onOpenMagisk = { openMagiskApp(context) },
         )
 
@@ -299,6 +300,7 @@ private fun RootCard(
     onRetry: () -> Unit,
     onConnect: () -> Unit,
     onPair: () -> Unit,
+    onCancel: () -> Unit,
     onOpenMagisk: () -> Unit,
 ) {
     val phase = rootState.phase
@@ -401,6 +403,15 @@ private fun RootCard(
                 )
             }
 
+            if (!done) {
+                Text(
+                    text = "Payload: ${settings.rootPayload.summary}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
             Spacer(Modifier.height(2.dp))
 
             when {
@@ -459,31 +470,41 @@ private fun RootCard(
                     }
                 }
                 else -> {
-                    Button(
-                        onClick = onRoot,
-                        enabled = connected && !rooting,
-                        modifier = Modifier
-                            .widthIn(min = 156.dp)
-                            .height(42.dp),
-                        contentPadding = PaddingValues(horizontal = 28.dp),
-                        shape = CircleShape,
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        Button(
+                            onClick = onRoot,
+                            enabled = connected && !rooting,
+                            modifier = Modifier
+                                .widthIn(min = 156.dp)
+                                .height(42.dp),
+                            contentPadding = PaddingValues(horizontal = 28.dp),
+                            shape = CircleShape,
+                        ) {
+                            if (rooting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Rooting…", style = MaterialTheme.typography.labelLarge)
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.PowerSettingsNew,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                                Spacer(Modifier.width(7.dp))
+                                Text("Root", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
                         if (rooting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("Rooting…", style = MaterialTheme.typography.labelLarge)
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.PowerSettingsNew,
-                                contentDescription = null,
-                                modifier = Modifier.size(17.dp),
-                            )
-                            Spacer(Modifier.width(7.dp))
-                            Text("Root", style = MaterialTheme.typography.labelLarge)
+                            OutlinedButton(onClick = onCancel, shape = CircleShape) {
+                                Text("Cancel")
+                            }
                         }
                     }
                 }

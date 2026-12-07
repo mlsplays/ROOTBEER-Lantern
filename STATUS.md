@@ -257,9 +257,9 @@ partition.
 | File | Purpose |
 |------|---------|
 | `timer_clean.c` | final single-file exploit (uid 0 + caps + permissive) |
-| `bin/timer` | Quest 3 alias; same bytes as `bin/timer-eureka` |
-| `bin/timer-eureka` | gated Quest 3 payload (verified constants, rebuilt 2026-12-07) |
-| `bin/timer-panther` | gated Quest 3S payload (panther addresses; not yet run on hardware) |
+| `bin/timer` | Quest 3 alias; same bytes as `bin/Lantern-3` |
+| `bin/Lantern-3` | gated Quest 3 payload (verified constants, rebuilt 2026-12-07) |
+| `bin/Lantern-3s` | gated Quest 3S payload (panther addresses; not yet run on hardware) |
 | `bin/submount`, `bin/asuid`, `bin/fixdir` | device-verified runtime helpers |
 | `tools/submount.c` | tmpfs `/system/bin` mirror + inode-bound `su` (`build`/`buildonly`/`rollback`) |
 | `tools/asuid.c` | drop to an app UID and exec a command |
@@ -267,6 +267,7 @@ partition.
 | `tools/rb_daemon.c` | uid-0 AF_UNIX command daemon (fallback when Magisk cannot run; peer-checked uid 0/2000) |
 | `tools/rb_su.c` | client for `rb_daemon` (`-c` compatible; stdout/stderr + exit status) |
 | `scripts/session.sh` | one-shot: payload + mirror + namespace verification |
+| `scripts/guard.sh` | 12-hour detached supervisor: daemon, magiskd, su mirror, policy seeding |
 | `scripts/verify.sh` | read-only status check (su, inodes, partitions, app UIDs) |
 | `magisk/singularity_magisk.sh` | Magisk payload, DB self-heal, `mnt_ns=0`, partition guard |
 | `build.sh`, `build.ps1` | build exploit + helpers with the NDK |
@@ -599,3 +600,122 @@ answer", and stops a stale `/system/bin` mirror from reporting false success.
   not bundled in V1.11. The device chooser was deferred so this release keeps
   the verified CVE-2026-98260 path only; it must not run the Q3S method on a
   Quest 3.
+## 2026-12-07 — current 2.10 kernel + daemon/Magisk hardening (not hardware-verified)
+
+The reported Quest 3S failure was on firmware `4183210021300610`, kernel
+`5.10.252-g5f77d6a0d7d3`, which 1.24 refused with `KERNEL_MISMATCH`. The public
+OTA was unpacked to `boot.img` → `kernel.img` → vmlinux; the three payload
+addresses are identical to the earlier `6deb` image (see
+`reference/payload-targets.md`). The Quest 3 build `53145330033300520` was
+checked the same way and is identical to its `6deb` image. Both payloads now
+accept both kernel releases; a different kernel is still refused before tracefs.
+
+The reported 1.0 failure (`/data/adb` exists but is not writable, Magisk dies,
+`root_backend=none`) had a separate cause: `session.sh` forced
+`RB_SOCK=@rootbeer_daemon`, so the fallback daemon tried only the abstract
+socket and exited when SELinux denied it. The rebuilt daemon treats `RB_SOCK`
+as a preference and walks the writable filesystem sockets plus the abstract
+socket; `session.sh` clears stale daemons/sockets, starts the daemon before
+Magisk, retries the writable socket once, keeps a 30-minute detached guard, and
+re-probes before declaring failure. `/data/adb` is write-tested; if it exists
+but uid 0 cannot write it, the session mounts a private tmpfs over it for the
+boot so Magisk can bootstrap (the original contents return on reboot).
+
+Magisk bootstrap is now idempotent: it checks magiskd, tmpfs, DB, manager and
+busybox, kills a stale daemon and repairs. A live magiskd alone is no longer
+reported as root; the `su` probe must return 0, or the uid-0 daemon must answer.
+The app's `RootOps` checks and uses the daemon through the ADB shell, and CPU
+writes fall back to it, so a daemon-only boot is not reported as root while every
+action then fails.
+
+Verified on the attached Quest 3 (`eureka`, build `53145330026600520`, kernel
+`5.10.252-g6deb404545b9`) with the final scripts and payload: the gate accepted
+the device, `SESSION_DONE` was written, `payload_rc=0`, SELinux ended at
+`enforce=0`, `magiskd=17705`, `root_backend=magisk`, the app UID's
+`su -c 'id -u'` returned `0`, and `daemon_sock=/data/local/tmp/rootbeer_daemon.sock`
+with the uid-0 spare alive. The first run exposed a real hang at the app-UID
+`su` check (the unrenderable prompt); the session now seeds Rootbeer's own UID
+as Allow before that check and uses `timeout -k`, and the rerun completed.
+
+Build checks: both payloads compile; scripts pass `sh -n`; APK builds as
+`versionCode 17` / `versionName 1.25`; 42 JVM tests pass; lint passes; APK assets
+match the rebuilt binaries. **The 5f77 image (and the Quest 3S) still needs the
+same on-device run**; only its symbols and gate are verified here. The fallback
+daemon remains uid 0 with
+`CAP_SETUID`/`CAP_SETGID` but no `CAP_DAC_OVERRIDE`; commands that require
+writing a root-owned 0700 path can still fail. Magisk still requires SELinux
+permissive; on an enforcing boot the session skips Magisk and uses the daemon.
+
+## 2026-12-07 — field report: root on Quest 3 and 3S, stability and Frida
+
+Field report from the group: root works on both Quest 3 and Quest 3S, but is
+still unstable; it makes `frida-server` buggy; Magisk now bootstraps on some
+units and not others.
+
+### Root stability
+
+Two failure modes explain the "works, then stops working" reports:
+
+1. **`magiskd` death.** The runtime daemon can be killed by a zygote restart,
+   an OOM kill or a Magisk upgrade. Nothing restarted it, so the app fell back
+   to the daemon or reported no root.
+2. **Stale `/system/bin` mirror.** A restarted `magiskd` runs from a new
+   `magisk64` inode. The in-memory mirror still binds the old inode, so
+   Magisk's `is_client()` rejects every app even though root `su` works. This
+   is the failure the 1.11 notes already identified; it had no repair path
+   after the session ended.
+
+`session.sh` now starts `scripts/guard.sh` after a successful session. For 12
+hours it restarts the daemon, restarts `magiskd` (permissive boots only, after
+a 180 s bootstrap grace), rebuilds the mirror only while `magiskd` is alive, and
+re-seeds newly installed apps as Deny so their first `su` cannot block on the
+VR prompt. It writes no partition and never restarts zygote. The app also
+refuses to launch a second exploit while a parked `timer` from a failed plant
+is alive, because a second plant can turn the stale timer erase into live-memory
+corruption and a panic.
+
+### Frida
+
+The app's Start used the adb shell (uid 2000), so the server could only attach
+to debuggable apps and Stop could not signal it. A root backend is now required.
+The app probes `CapEff` instead of assuming a backend: a read-only device check
+during the audit of this change found both the uid-0 daemon and a
+Magisk-launched `frida-server` on the attached Quest 3 with bit 19 set, so the
+daemon is preferred for its no-prompt path, not because Magisk always loses the
+capability. Start reports the real uid/capabilities/backend, Stop and Uninstall
+go through the same backend, and the UI offers **Restart as root** for a
+shell-owned or capability-limited server.
+
+### Verification status
+
+The Quest 3 was briefly reachable during the final audit. It was still running
+the 1.26 build then; root was active through the daemon, a parked `timer` was
+present, and a Magisk-launched `frida-server` reported uid 0 with
+`CAP_SYS_PTRACE` and answered `frida-ps -U`. That evidence corrected the
+earlier "Magisk su loses PTRACE" explanation above. Later the device came back
+and 1.27 was installed over 1.26 (`versionCode 19`). A compressed 60-second
+copy of `guard.sh` (bootstrap grace 0, interval 5 s) ran on the headset: it
+logged `guard start`, reseeded policies, and exited after 60 s with no
+`magiskd` health failure, no mirror rebuild and no daemon restart, so it left
+the healthy backends alone. The old inline guard did not stop on SIGTERM; the
+upgrade cleanup now uses SIGKILL, but that specific change and the full
+12-hour guard were not exercised before ADB dropped again. The Frida
+start/stop launcher was not exercised on hardware.
+
+### Native root-tool compatibility (1.28)
+
+- `session.sh` publishes `/data/local/tmp/su` as a symlink to the verified
+  `/system/bin/su` when Magisk is the backend, and `guard.sh` recreates it if it
+  is missing. Native root tools such as Quest Tools hard-code that path; without
+  it they run the copy as their own app UID and fail on another app's private
+  native library with `Permission denied`.
+- Not hardware-verified: Quest Tools is closed-source and discontinued and was
+  not run against this build. The scripts pass `sh -n`, the build and 55 JVM
+  tests pass, and the link logic is covered by `PayloadLayoutTest`.
+
+What was checked: both scripts pass `sh -n`, the APK builds, 55 JVM tests pass
+(capability parsing and payload-layout checks), and lint passes. An audit
+caught a path mismatch that would have made the supervisor a no-op
+(`session.sh` looked for `rootbeer_guard.sh`, while the APK pushes `guard.sh`);
+the path is fixed and covered by `PayloadLayoutTest`. On-device confirmation of
+the full supervisor and the Frida launcher still needs a 3 and a 3S run.

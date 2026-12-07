@@ -46,6 +46,18 @@ log()  { echo "[sl-magisk] $*"; }
 res()  { echo "$*" >> "$R"; }
 die()  { res "sl_magisk=fail stage=$1 reason=$2"; log "FAIL ($1): $2"; exit 1; }
 
+# magiskd forks asynchronously. A bare `pgrep` immediately after a boot stage
+# races the daemon start and used to turn a healthy install into a failure.
+wait_magiskd() {
+  i=0
+  while [ "$i" -lt 30 ]; do
+    pgrep -x magiskd >/dev/null 2>&1 && return 0
+    sleep 0.2 2>/dev/null || sleep 1
+    i=$((i + 1))
+  done
+  return 1
+}
+
 # --- 1. prerequisites --------------------------------------------------------
 [ "$(id -u 2>/dev/null)" = 0 ] || die prereq not_root
 
@@ -105,32 +117,104 @@ command -v unzip >/dev/null 2>&1 || die tools "no unzip on device (need it to ex
 mount | grep -q ' /data ' 2>/dev/null || grep -q ' /data ' /proc/mounts 2>/dev/null \
   || die prereq "/data not mounted"
 
-# --- 2. idempotency: already active? -----------------------------------------
-if [ -e "$INTLROOT" ] && pgrep -x magiskd >/dev/null 2>&1; then
-  ver=$("$MAGISKTMP/magisk64" -c 2>/dev/null || echo "?")
+# --- 2. idempotency: already active AND healthy? -----------------------------
+# Do not return just because a process named magiskd exists. A stale daemon
+# from a failed earlier run can survive while its tmpfs, DB, manager or prompt
+# shim is broken. Trusting it made the next root session look successful and
+# then fail the moment an app asked for su. Verify each moving part first; if
+# any check fails, fall through to the full idempotent repair path below.
+if pgrep -x magiskd >/dev/null 2>&1; then
+  healthy=1
+  [ -e "$INTLROOT" ] || healthy=0
+  [ -x "$MAGISKTMP/magisk64" ] || healthy=0
+  [ -x "$DATABIN/busybox" ] || healthy=0
+  [ -x "$DATABIN/magisk64" ] || healthy=0
+  pm path "$PKG" >/dev/null 2>&1 || healthy=0
+  # A SELECT succeeds on a 0000/read-only database, which is exactly the
+  # "grants do not stick" failure. Prove a write transaction instead, then
+  # remove the sentinel so no user-visible setting is left behind.
+  if ! "$MAGISKTMP/magisk64" --sqlite \
+      "INSERT OR REPLACE INTO settings(key,value) VALUES('rootbeer_health','1')" \
+      >/dev/null 2>&1; then
+    # A live daemon can hold the DB briefly; one retry distinguishes a busy
+    # lock from the persistent read-only handle this check exists to catch.
+    sleep 1
+    "$MAGISKTMP/magisk64" --sqlite \
+      "INSERT OR REPLACE INTO settings(key,value) VALUES('rootbeer_health','1')" \
+      >/dev/null 2>&1 || healthy=0
+  fi
+  if ! "$MAGISKTMP/magisk64" --sqlite \
+      "DELETE FROM settings WHERE key='rootbeer_health'" >/dev/null 2>&1; then
+    sleep 1
+    "$MAGISKTMP/magisk64" --sqlite \
+      "DELETE FROM settings WHERE key='rootbeer_health'" \
+      >/dev/null 2>&1 || healthy=0
+  fi
+
   dpid=$(pgrep -x magiskd | head -n 1)
   # A daemon started before the shim was pushed cannot answer new prompts.
   # Restart it once so LD_PRELOAD reaches magiskd; this does not touch the
   # exploit's parked processes or any mounts.
-  if [ -n "$SHIM" ] && ! grep -q 'librootbeer_su.so' "/proc/$dpid/maps" 2>/dev/null; then
+  if [ -n "$SHIM" ] && [ -n "$dpid" ] &&
+     ! grep -q 'librootbeer_su.so' "/proc/$dpid/maps" 2>/dev/null; then
     log "restarting magiskd so it loads the su-prompt shim"
     for p in $(pgrep -x magiskd); do kill -9 "$p" 2>/dev/null; done
     sleep 1
     "$MAGISKTMP/magisk64" --post-fs-data >/dev/null 2>&1
-    sleep 1
+    wait_magiskd || healthy=0
     dpid=$(pgrep -x magiskd | head -n 1)
   fi
-  # Keep adb-shell su working without a prompt so the app can verify root and
-  # arm its post-reboot launcher. App UIDs still get a real prompt.
-  "$MAGISKTMP/magisk64" --sqlite \
-    "INSERT OR REPLACE INTO policies(uid,policy,until,logging,notification) VALUES(2000,2,0,0,0)" \
-    >/dev/null 2>&1
-  "$MAGISKTMP/magisk64" --sqlite \
-    "INSERT OR REPLACE INTO settings(key,value) VALUES('bootloop',0)" \
-    >/dev/null 2>&1
-  log "already active (magiskd running, magisk tmpfs present); ver=$ver shim=$([ -n "$SHIM" ] && echo yes || echo no)"
-  res "sl_magisk=already_active ver=$ver"
-  exit 0
+
+  if [ "$healthy" = 1 ] && pgrep -x magiskd >/dev/null 2>&1; then
+    ver=$("$MAGISKTMP/magisk64" -c 2>/dev/null || echo "?")
+    # Keep adb-shell su working without a prompt so the app can verify root and
+    # arm its post-reboot launcher. App UIDs still get a real prompt.
+    "$MAGISKTMP/magisk64" --sqlite \
+      "INSERT OR REPLACE INTO policies(uid,policy,until,logging,notification) VALUES(2000,2,0,0,0)" \
+      >/dev/null 2>&1
+    "$MAGISKTMP/magisk64" --sqlite \
+      "INSERT OR REPLACE INTO settings(key,value) VALUES('bootloop',0)" \
+      >/dev/null 2>&1
+    "$MAGISKTMP/magisk64" --sqlite \
+      "DELETE FROM settings WHERE key='rootbeer_health'" >/dev/null 2>&1
+    log "already active and healthy (magiskd, tmpfs, DB, manager); ver=$ver shim=$([ -n "$SHIM" ] && echo yes || echo no)"
+    res "sl_magisk=already_active ver=$ver"
+    exit 0
+  fi
+
+  log "existing Magisk is not healthy; repairing it instead of trusting the stale daemon"
+  for p in $(pgrep -x magiskd); do kill -9 "$p" 2>/dev/null; done
+  sleep 1
+fi
+
+# A failed earlier run can leave the magisk tmpfs mounted at /debug_ramdisk
+# after its daemon is gone. The mount step below refuses to hide non-empty live
+# content, so detach that dead tmpfs now. This never touches a running magiskd
+# (the healthy branch above returned already).
+if ! pgrep -x magiskd >/dev/null 2>&1 \
+    && grep -q ' /debug_ramdisk tmpfs ' /proc/mounts 2>/dev/null; then
+  log "detaching stale /debug_ramdisk tmpfs (no magiskd is running)"
+  umount -l /debug_ramdisk 2>/dev/null \
+    && log "stale tmpfs detached" \
+    || log "WARNING: could not detach stale /debug_ramdisk tmpfs"
+  rm -rf /debug_ramdisk/.magisk /debug_ramdisk/magisk64 /debug_ramdisk/magisk32 \
+    /debug_ramdisk/magiskpolicy /debug_ramdisk/stub.apk /debug_ramdisk/su \
+    /debug_ramdisk/magisk /debug_ramdisk/resetprop /debug_ramdisk/supolicy 2>/dev/null
+fi
+
+# The session may have skipped its /data/adb tmpfs fallback because a stale
+# magiskd was still alive at that time. It has just been stopped above, so
+# re-check writability now; otherwise the exact reported failure recurs at the
+# first mkdir below. Mounting is non-persistent and the original contents come
+# back on reboot.
+if [ -d "$SECURE_DIR" ] \
+    && ! ( : > "$SECURE_DIR/.rootbeer_write_probe" ) 2>/dev/null; then
+  log "WARNING: $SECURE_DIR is not writable by uid 0; mounting a private tmpfs for this boot"
+  mount -t tmpfs -o mode=0700,size=256m tmpfs "$SECURE_DIR" 2>/dev/null \
+    && log "mounted private tmpfs on $SECURE_DIR (previous contents hidden until reboot)" \
+    || log "WARNING: could not mount tmpfs on $SECURE_DIR"
+else
+  rm -f "$SECURE_DIR/.rootbeer_write_probe" 2>/dev/null
 fi
 
 # --- 3. extract magisk binaries from the APK into DATABIN --------------------
@@ -377,12 +461,7 @@ res "sl_magisk_worker=ready"
 if ! pgrep -x magiskd >/dev/null 2>&1; then
   log "starting magiskd early so settings apply before post-fs-data"
   "$MAGISK" --daemon </dev/null >/dev/null 2>&1 &
-  i=0
-  while [ "$i" -lt 25 ] && ! pgrep -x magiskd >/dev/null 2>&1; do
-    sleep 0.2 2>/dev/null || sleep 1
-    i=$((i + 1))
-  done
-  pgrep -x magiskd >/dev/null 2>&1 || log "WARNING: magiskd did not start early"
+  wait_magiskd || log "WARNING: magiskd did not start early"
 fi
 
 ZYG_WANT=$("$MAGISK" --sqlite "SELECT value FROM settings WHERE key='zygisk'" 2>/dev/null)
@@ -404,7 +483,24 @@ fi
 
 log "post-fs-data ..."
 "$MAGISK" --post-fs-data 2>/data/local/tmp/sl_pfd_err
-if ! pgrep -x magiskd >/dev/null 2>&1; then
+if ! wait_magiskd; then
+  # One retry. A stale /debug_ramdisk or a module that aborted the first pass
+  # can leave the daemon dead even though the binaries and DB are fine. Clear
+  # only the runtime state directory, never the binaries: $MAGISK lives on
+  # /debug_ramdisk and must still exist for the retry to execute.
+  log "magiskd not running after first post-fs-data; retrying once"
+  sleep 1
+  if grep -q ' /debug_ramdisk tmpfs ' /proc/mounts 2>/dev/null; then
+    umount "$INTLROOT/worker" 2>/dev/null
+    rm -rf "$INTLROOT" 2>/dev/null
+    mkdir -p "$INTLROOT/device" "$INTLROOT/worker" 2>/dev/null
+    mount -t tmpfs -o mode=0755 magisk "$INTLROOT/worker" 2>/dev/null \
+      && mount --make-private "$INTLROOT/worker" 2>/dev/null || true
+    log "cleared stale Magisk runtime state before retry"
+  fi
+  "$MAGISK" --post-fs-data 2>>/data/local/tmp/sl_pfd_err
+fi
+if ! wait_magiskd; then
   die daemon "magiskd not running after --post-fs-data: $(head -c 200 /data/local/tmp/sl_pfd_err 2>/dev/null)"
 fi
 ver=$("$MAGISK" -c 2>/dev/null || echo "?")
@@ -503,12 +599,27 @@ else
   res "sl_magisk_zygisk=unavailable"
 fi
 
+# A daemon can die while --service/--boot-complete run modules. The session
+# already has the uid-0 fallback, but a dead Magisk must not be reported as up
+# and then disappear the first time the user opens a root app.
+if ! wait_magiskd; then
+  log "magiskd died after the boot stages; restarting it once"
+  "$MAGISK" --daemon </dev/null >/dev/null 2>&1 &
+  wait_magiskd || true
+fi
+if pgrep -x magiskd >/dev/null 2>&1; then
+  daemon_state=up
+else
+  daemon_state=down
+  res "sl_magisk_daemon=down"
+fi
+
 # --- 8. summary --------------------------------------------------------------
 mods=$(ls -1 "$SECURE_DIR/modules" 2>/dev/null | wc -l 2>/dev/null || echo 0)
 mgr=$(pm path "$PKG" >/dev/null 2>&1 && echo installed || echo MISSING)
-log "done. daemon=up ver=$ver modules=$mods manager=$mgr"
+log "done. daemon=$daemon_state ver=$ver modules=$mods manager=$mgr"
 [ "$RESTART_ZYGOTE" = 1 ] || log "NOTE: Zygisk not active for already-running procs (SL_RESTART_ZYGOTE=0)"
-res "sl_magisk=ok ver=$ver modules=$mods manager=$mgr"
+res "sl_magisk=ok ver=$ver modules=$mods manager=$mgr daemon=$daemon_state"
 rm -rf "$WORK"
 
 # --- 9. cleanup temp files ---------------------------------------------------

@@ -212,6 +212,15 @@ fun SettingsScreen(
             title = "Root behaviour",
             subtitle = "The exploit itself is unchanged from the verified Lantern build.",
         ) {
+            Text(
+                text = "Root payload",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            RootPayloadPicker(
+                selected = settings.rootPayload,
+                onSelect = { payload -> onUpdate { it.copy(rootPayload = payload) } },
+            )
             SettingRow(
                 title = "Soft reboot after root",
                 description = "Restarts zygote so the headset UI reloads, then opens Magisk. " +

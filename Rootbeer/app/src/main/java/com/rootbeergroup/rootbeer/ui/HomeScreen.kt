@@ -11,9 +11,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.DeveloperMode
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.CircularProgressIndicator
@@ -41,6 +43,7 @@ import com.rootbeergroup.rootbeer.RootbeerApp
 import com.rootbeergroup.rootbeer.adb.AdbState
 import com.rootbeergroup.rootbeer.core.DeviceInfo
 import com.rootbeergroup.rootbeer.core.DeviceSnapshot
+import com.rootbeergroup.rootbeer.data.AI_BASE_URL
 import com.rootbeergroup.rootbeer.data.AppSettings
 import com.rootbeergroup.rootbeer.root.RootSession
 import com.rootbeergroup.rootbeer.update.Updater
@@ -68,7 +71,7 @@ fun HomeScreen(
 
     LaunchedEffect(refreshToken) {
         loading = true
-        snapshot = DeviceInfo.snapshot(context)
+        snapshot = DeviceInfo.snapshot(context, adb = app.adb)
         loading = false
     }
 
@@ -201,7 +204,7 @@ fun HomeScreen(
         BeerCard {
             CardHeader(
                 title = "Jump back in",
-                subtitle = "Every section is reachable from here and the navigation bar.",
+                subtitle = "Every section is one tap away from here."
             )
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 QuickTile(
@@ -235,6 +238,22 @@ fun HomeScreen(
                     onClick = { onNavigate(Dest.AI) },
                 )
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                QuickTile(
+                    title = "Developer",
+                    subtitle = "docs & tools",
+                    icon = Icons.Rounded.DeveloperMode,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onNavigate(Dest.DEV) },
+                )
+                QuickTile(
+                    title = "Settings",
+                    subtitle = "ADB & appearance",
+                    icon = Icons.Rounded.Settings,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onNavigate(Dest.SETTINGS) },
+                )
+            }
         }
 
         BeerCard {
@@ -255,9 +274,8 @@ fun HomeScreen(
             )
             ComponentRow(
                 name = "AI provider",
-                detail = settings.aiBaseUrl.substringAfter("//").substringBefore("/")
-                    .ifBlank { "not configured" },
-                ok = settings.aiBaseUrl.isNotBlank() && settings.aiModel.isNotBlank(),
+                detail = AI_BASE_URL.substringAfter("//").substringBefore("/"),
+                ok = settings.aiModel.isNotBlank() && app.aiKeys.hasKey(),
             )
             ComponentRow(
                 name = "Update channel",

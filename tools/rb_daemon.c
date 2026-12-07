@@ -248,20 +248,21 @@ int main(int argc, char **argv)
         explicit_path = argv[1];
     }
 
-    /* Try an explicit path first, then every known location. RB_SOCK is a
-     * preference, not a restriction: if an abstract socket is refused, the
-     * daemon still falls through to the writable directory and /dev paths. */
+    /* RB_SOCK (or argv) is a preference, never a restriction. A daemon that
+     * only tries the abstract socket dies when SELinux denies that bind, and
+     * the fallback backend disappears. Always keep the writable filesystem
+     * paths and the abstract socket as fallbacks. */
     if (explicit_path) {
         candidates[candidate_count++] = explicit_path;
     } else {
         env_path = getenv("RB_SOCK");
         if (env_path && *env_path)
             candidates[candidate_count++] = env_path;
-        candidates[candidate_count++] = DEFAULT_SOCK;
-        candidates[candidate_count++] = ALT_SOCK;
-        candidates[candidate_count++] = FALLBACK_SOCK;
-        candidates[candidate_count++] = ABSTRACT_SOCK;
     }
+    candidates[candidate_count++] = DEFAULT_SOCK;
+    candidates[candidate_count++] = ALT_SOCK;
+    candidates[candidate_count++] = FALLBACK_SOCK;
+    candidates[candidate_count++] = ABSTRACT_SOCK;
 
     for (i = 0; i < candidate_count; i++) {
         if (already_running(candidates[i]))
@@ -279,6 +280,7 @@ int main(int argc, char **argv)
     }
     if (lfd < 0)
         return 1;
+    fprintf(stderr, "rb_daemon: listening on %s\n", chosen);
 
     if (!foreground) {
         pid_t p = fork();

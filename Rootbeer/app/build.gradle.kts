@@ -16,6 +16,21 @@ val keystoreProps = Properties().apply {
 }
 val hasReleaseKeystore = keystorePropsFile.exists()
 
+// Optional build-time assistant key. local.properties is gitignored, so the
+// value never lands in the repository; it is compiled into BuildConfig and can
+// still be overridden from the AI Setup screen. An embedded key is extractable
+// from the APK, so a build that contains one is a private artifact.
+val localPropsFile = rootProject.file("local.properties")
+val localProps = Properties().apply {
+    if (localPropsFile.exists()) {
+        localPropsFile.inputStream().use { load(it) }
+    }
+}
+val openRouterKey = (localProps.getProperty("openrouter.key") ?: "").trim()
+val openRouterKeyLiteral = openRouterKey
+    .replace("\\", "\\\\")
+    .replace("\"", "\\\"")
+
 android {
     namespace = "com.rootbeergroup.rootbeer"
     compileSdk = 34
@@ -24,8 +39,9 @@ android {
         applicationId = "com.rootbeergroup.rootbeer"
         minSdk = 30
         targetSdk = 34
-        versionCode = 13
-        versionName = "1.21"
+        versionCode = 20
+        versionName = "1.28"
+        buildConfigField("String", "OPENROUTER_API_KEY", "\"$openRouterKeyLiteral\"")
     }
 
     signingConfigs {
@@ -56,6 +72,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {

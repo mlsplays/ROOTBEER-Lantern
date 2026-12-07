@@ -15,7 +15,13 @@ enum class Dest(val label: String, val shortLabel: String, val icon: ImageVector
     MODS("Mods", "Mods", Icons.Rounded.Extension),
     ROOT("Root", "Root", Icons.Rounded.Security),
     TOOLS("Tools", "Tools", Icons.Rounded.Build),
-    AI("AI Assistant", "AI", Icons.Rounded.AutoAwesome),
-    DEV("Developer Hub", "Developer", Icons.Rounded.DeveloperMode),
-    SETTINGS("Settings", "Settings", Icons.Rounded.Settings),
+    AI("Rooty", "Rooty", Icons.Rounded.AutoAwesome),
+    DEV("Developer Hub", "Dev", Icons.Rounded.DeveloperMode),
+    SETTINGS("Settings", "Settings", Icons.Rounded.Settings);
+
+    companion object {
+        /** The five destinations kept in the phone bottom bar. Everything else
+         *  stays one tap away in the top-bar menu and on Home. */
+        val primary: List<Dest> = listOf(HOME, MODS, ROOT, TOOLS, AI)
+    }
 }

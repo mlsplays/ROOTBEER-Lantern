@@ -100,7 +100,7 @@ fun ToolsScreen(
     var refreshToken by remember { mutableStateOf(0) }
 
     LaunchedEffect(refreshToken) {
-        snapshot = DeviceInfo.snapshot(context)
+        snapshot = DeviceInfo.snapshot(context, adb = app.adb)
     }
 
     val current = page
@@ -609,7 +609,14 @@ private fun DiagnosticsPage(
             KeyValueRow("Android", device?.let { "${it.androidRelease} (API ${it.sdkInt})" } ?: "—")
             KeyValueRow("Root", if (rooted) "available" else "not available")
             KeyValueRow("ADB", if (adbState is AdbState.Connected) "connected" else "offline")
-            KeyValueRow("AI", "${settings.aiModel} · key ${if (app.aiKeys.hasKey()) "stored" else "absent"}")
+            KeyValueRow(
+                "AI",
+                "${settings.aiModel} · key " + when {
+                    app.aiKeys.hasStoredKey() -> "stored"
+                    app.aiKeys.hasBuiltInKey() -> "built-in"
+                    else -> "absent"
+                },
+            )
             KeyValueRow("Operations", activity.size.toString())
             NoteBanner(
                 "The API key is never included. Logs are not uploaded automatically; the " +

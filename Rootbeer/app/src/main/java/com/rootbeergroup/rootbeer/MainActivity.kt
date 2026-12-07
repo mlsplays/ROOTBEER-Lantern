@@ -17,7 +17,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -48,6 +51,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.rootbeergroup.rootbeer.adb.AdbState
+import com.rootbeergroup.rootbeer.ai.RootyAction
 import com.rootbeergroup.rootbeer.core.DeviceInfo
 import com.rootbeergroup.rootbeer.core.DiagnosticReport
 import com.rootbeergroup.rootbeer.root.RootSession
@@ -98,6 +102,7 @@ class MainActivity : ComponentActivity() {
                 val scope = rememberCoroutineScope()
                 var dest by rememberSaveable { mutableStateOf(Dest.HOME) }
                 var sub by rememberSaveable { mutableStateOf<Sub?>(null) }
+                var navMenuOpen by remember { mutableStateOf(false) }
                 var pendingApps by remember {
                     mutableStateOf(intent?.getBooleanExtra("apps", false) == true)
                 }
@@ -158,7 +163,7 @@ class MainActivity : ComponentActivity() {
 
                 val exportReport: () -> Unit = {
                     scope.launch {
-                        val snapshot = DeviceInfo.snapshot(context)
+                        val snapshot = DeviceInfo.snapshot(context, adb = app.adb)
                         val policies = app.cpu.snapshot().policies
                         val file = DiagnosticReport.write(
                             context = context,
@@ -254,6 +259,33 @@ class MainActivity : ComponentActivity() {
                                             modifier = Modifier.padding(end = 4.dp),
                                         )
                                     }
+                                    if (!wide) {
+                                        Box {
+                                            IconButton(onClick = { navMenuOpen = true }) {
+                                                Icon(
+                                                    Icons.Rounded.Menu,
+                                                    contentDescription = "All screens",
+                                                )
+                                            }
+                                            DropdownMenu(
+                                                expanded = navMenuOpen,
+                                                onDismissRequest = { navMenuOpen = false },
+                                            ) {
+                                                Dest.entries.forEach { entry ->
+                                                    DropdownMenuItem(
+                                                        text = { Text(entry.label) },
+                                                        leadingIcon = {
+                                                            Icon(entry.icon, contentDescription = null)
+                                                        },
+                                                        onClick = {
+                                                            navMenuOpen = false
+                                                            openDestination(entry)
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                     if (dest != Dest.SETTINGS) {
                                         IconButton(onClick = { openDestination(Dest.SETTINGS) }) {
                                             Icon(
@@ -274,7 +306,7 @@ class MainActivity : ComponentActivity() {
                                 NavigationBar(
                                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                                 ) {
-                                    Dest.entries.forEach { entry ->
+                                    Dest.primary.forEach { entry ->
                                         NavigationBarItem(
                                             selected = dest == entry && sub == null,
                                             onClick = { openDestination(entry) },
@@ -282,7 +314,7 @@ class MainActivity : ComponentActivity() {
                                                 Icon(entry.icon, contentDescription = entry.label)
                                             },
                                             label = { Text(entry.shortLabel) },
-                                            alwaysShowLabel = false,
+                                            alwaysShowLabel = true,
                                         )
                                     }
                                 }
@@ -322,7 +354,7 @@ class MainActivity : ComponentActivity() {
                                                 Icon(entry.icon, contentDescription = entry.label)
                                             },
                                             label = { Text(entry.shortLabel) },
-                                            alwaysShowLabel = false,
+                                            alwaysShowLabel = true,
                                         )
                                     }
                                     Spacer(Modifier.weight(1f))
@@ -400,6 +432,99 @@ class MainActivity : ComponentActivity() {
                                             settings = settings,
                                             onUpdate = { transform -> app.settings.update(transform) },
                                             snackbarHostState = snackbarHostState,
+                                            onRootyAction = { action ->
+                                                when (action) {
+                                                    RootyAction.HOME -> {
+                                                        dest = Dest.HOME
+                                                        sub = null
+                                                        true
+                                                    }
+                                                    RootyAction.MODS -> {
+                                                        dest = Dest.MODS
+                                                        sub = null
+                                                        true
+                                                    }
+                                                    RootyAction.ROOT -> {
+                                                        dest = Dest.ROOT
+                                                        sub = null
+                                                        true
+                                                    }
+                                                    RootyAction.TOOLS -> {
+                                                        dest = Dest.TOOLS
+                                                        sub = null
+                                                        true
+                                                    }
+                                                    RootyAction.DEVELOPER -> {
+                                                        dest = Dest.DEV
+                                                        sub = null
+                                                        true
+                                                    }
+                                                    RootyAction.SETTINGS -> {
+                                                        dest = Dest.SETTINGS
+                                                        sub = null
+                                                        true
+                                                    }
+                                                    RootyAction.AI -> {
+                                                        dest = Dest.AI
+                                                        sub = null
+                                                        true
+                                                    }
+                                                    RootyAction.ROOT_APPS -> {
+                                                        dest = Dest.ROOT
+                                                        sub = Sub.ROOT_APPS
+                                                        true
+                                                    }
+                                                    RootyAction.CPU -> {
+                                                        dest = Dest.ROOT
+                                                        sub = Sub.CPU
+                                                        true
+                                                    }
+                                                    RootyAction.START_ROOT -> {
+                                                        // Open the flow only. Voice must not
+                                                        // bypass the screen's connected gate
+                                                        // or its Start button.
+                                                        dest = Dest.ROOT
+                                                        sub = Sub.ROOT_FLOW
+                                                        true
+                                                    }
+                                                    RootyAction.CANCEL_ROOT -> {
+                                                        app.rootSession.cancel()
+                                                        true
+                                                    }
+                                                    RootyAction.CONNECT_ADB -> {
+                                                        scope.launch {
+                                                            if (app.adb.connect() is AdbState.Connected) {
+                                                                app.rootSession.checkRootStatus()
+                                                            }
+                                                        }
+                                                        true
+                                                    }
+                                                    RootyAction.DISCONNECT_ADB -> {
+                                                        scope.launch { app.adb.disconnect() }
+                                                        true
+                                                    }
+                                                    RootyAction.CHECK_ROOT -> {
+                                                        scope.launch {
+                                                            app.probeRoot()
+                                                            app.rootSession.checkRootStatus()
+                                                        }
+                                                        true
+                                                    }
+                                                    RootyAction.DIAGNOSTICS -> {
+                                                        exportReport()
+                                                        true
+                                                    }
+                                                    RootyAction.CHECK_UPDATES -> {
+                                                        app.updater.check()
+                                                        true
+                                                    }
+                                                    RootyAction.WIRELESS_SETTINGS -> {
+                                                        openWirelessSettings(context)
+                                                        true
+                                                    }
+                                                    else -> false
+                                                }
+                                            },
                                         )
                                         Dest.DEV -> DeveloperScreen(
                                             app = app,

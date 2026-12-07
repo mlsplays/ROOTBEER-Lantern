@@ -5,6 +5,7 @@ import android.os.Build
 import android.util.Log
 import com.rootbeergroup.rootbeer.adb.AdbController
 import com.rootbeergroup.rootbeer.adb.AdbState
+import com.rootbeergroup.rootbeer.data.RootPayload
 import com.rootbeergroup.rootbeer.data.SettingsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -92,6 +93,29 @@ class RootSession(
         job?.cancel(CancellationException("reset by user"))
         job = null
         _state.value = UiState()
+    }
+
+    /**
+     * Stops watching the session without killing anything. The exploit parks on
+     * purpose after a plant, so killing it would leave the device worse than
+     * letting it finish; this only ends the UI session.
+     */
+    fun cancel() {
+        val active = job
+        job = null
+        active?.cancel(CancellationException("cancelled by user"))
+        if (_state.value.phase == Phase.ROOTING) {
+            log("WARN", "Root session cancelled by the user. A detached exploit, if one " +
+                "started, is still running on purpose.")
+            _state.update {
+                it.copy(
+                    phase = Phase.FAILED,
+                    progress = "Cancelled",
+                    error = "Cancelled. If the exploit had already started, reboot the " +
+                        "headset before trying again.",
+                )
+            }
+        }
     }
 
     /** Cheap read-only check so a still-rooted boot shows up without rerunning the exploit. */
@@ -213,11 +237,11 @@ class RootSession(
     }
 
     /**
-     * Root is considered live when either su actually returns uid 0, the
-     * Magisk daemon is running with SELinux permissive and /system/bin/su
-     * present, or the uid-0 fallback daemon answers. The second form matters
-     * because a fresh su request can block on the Magisk prompt: a blank su
-     * output is not proof that root failed.
+     * Root is considered live only when su actually returns uid 0, or when the
+     * uid-0 fallback daemon answers. A running magiskd plus a /system/bin/su
+     * path is not enough: after a zygote restart or a Magisk upgrade that pair
+     * can exist while every request fails, and reporting that as rooted made
+     * the UI claim success and then break on the first su call.
      */
     private suspend fun probeRoot(): RootProbe {
         val magiskd = runCatching {
@@ -229,19 +253,10 @@ class RootSession(
         val suPath = runCatching {
             adb.shell("ls -l /system/bin/su 2>/dev/null").output.trim()
         }.getOrDefault("")
-        val result = runCatching {
-            adb.shell("cat /data/local/tmp/rootbeer_result 2>/dev/null").output
+        val suUid = runCatching {
+            adb.shell("timeout 8 su -c 'id -u' 2>/dev/null").output.trim()
         }.getOrDefault("")
-        val suVisible = suPath.isNotBlank() || result.contains("su_path=present")
-        val suUid = if (magiskd.isNotBlank() && enforce == "0" && suVisible) {
-            ""
-        } else {
-            runCatching {
-                adb.shell("timeout 8 su -c 'id -u' 2>/dev/null").output.trim()
-            }.getOrDefault("")
-        }
-        val magiskRooted = suUid == "0" ||
-            (magiskd.isNotBlank() && enforce == "0" && suVisible)
+        val magiskRooted = suUid == "0"
         // The fallback daemon is started near the end of session.sh; give it a
         // few seconds to finish binding before calling the run a failure. rb_su
         // walks every candidate socket path, so this covers the 0777 subdir and
@@ -264,6 +279,64 @@ class RootSession(
         val rooted = magiskRooted || daemonUid == "0"
         return RootProbe(rooted, magiskd, enforce, suPath, suUid, daemonUid)
     }
+
+    /**
+     * An app upgrade does not re-run the exploit, so an already-rooted boot
+     * would never start the shipped supervisor. Push and arm it through the
+     * daemon (or Magisk) when the user enters the root flow on such a boot.
+     * The guard's own lock makes this idempotent.
+     */
+    private suspend fun ensureSupervisor() {
+        val guard = runCatching {
+            stagePayload().firstOrNull { it.name == "guard.sh" }
+        }.getOrNull()
+        if (guard == null) {
+            log("WARN", "guard.sh is missing from the APK payload")
+            return
+        }
+        // A supervisor problem must never turn an already-working root into a
+        // failed session, so the whole arm path is best-effort.
+        val running = runCatching {
+            adb.push(guard, "/data/local/tmp/guard.sh")
+            adb.shell("chmod 755 /data/local/tmp/guard.sh")
+            val start = "setsid /data/local/tmp/guard.sh >/dev/null 2>&1 </dev/null &"
+            runCatching {
+                adb.shell("timeout 10 /data/local/tmp/rb_su -c '$start' 2>&1")
+            }
+            var up = guardRunning()
+            if (!up) {
+                runCatching { adb.shell("timeout 10 su -c '$start' 2>&1") }
+                delay(1_000)
+                up = guardRunning()
+            }
+            up
+        }.getOrElse { error ->
+            log("WARN", "Supervisor re-arm failed: ${error.message ?: error.javaClass.simpleName}")
+            false
+        }
+        if (running) {
+            log("OK", "Root supervisor armed for 12 hours")
+        } else {
+            log(
+                "WARN",
+                "Could not start the root supervisor; see " +
+                    "/data/local/tmp/rootbeer_guard.log"
+            )
+        }
+    }
+
+    private suspend fun guardRunning(): Boolean = runCatching {
+        val listing = adb.shell(
+            "ps -A -o pid,args 2>/dev/null | grep '[g]uard.sh' | " +
+                "grep -v rootbeer_daemon_guard"
+        ).output
+        if (listing.isNotBlank()) return@runCatching true
+        // ps can hide another UID's arguments on some builds; the guard
+        // refreshes its lock every tick, so a fresh mtime is also proof.
+        val stamp = adb.shell("stat -c %Y /data/local/tmp/rootbeer_guard.pid 2>/dev/null")
+            .output.trim().toLongOrNull()
+        stamp != null && System.currentTimeMillis() / 1000 - stamp < 300
+    }.getOrDefault(false)
 
     private suspend fun waitForRootAfterReboot(): RootProbe {
         var last = RootProbe(false, "", "", "", "")
@@ -325,37 +398,58 @@ class RootSession(
 
             if (alreadyRooted) {
                 log("OK", "Root is already active for this boot — skipping the exploit")
+                ensureSupervisor()
             } else {
-                // Pick the payload from the device that adbd is actually running
-                // on, not from a local constant. The payload itself re-checks this
-                // and refuses to run on the other headset.
+                // The selection comes from Settings, defaulting to the codename
+                // adbd is actually running on. The binary re-checks both the
+                // device and the build and refuses a mismatch before tracefs.
                 val deviceCodename = adb.shell("getprop ro.product.device 2>/dev/null")
                     .output.trim()
-                val payloadBinary = when (deviceCodename) {
-                    "eureka" -> "timer-eureka"
-                    "panther" -> "timer-panther"
-                    else -> throw RootFailure(
-                        "No root payload for device '$deviceCodename'. Supported: Quest 3 " +
-                            "(eureka) and Quest 3S (panther)."
-                    )
+                val requested = s.rootPayload
+                val target = if (requested != RootPayload.AUTO) {
+                    if (deviceCodename.isNotBlank() && deviceCodename != requested.codename) {
+                        throw RootFailure(
+                            "Selected ${requested.label} is for the ${requested.device} " +
+                                "(${requested.codename}), but this headset reports " +
+                                "'$deviceCodename'. Choose " +
+                                "${if (deviceCodename == "panther") "Lantern-3s" else "Lantern-3"} " +
+                                "or Auto in Root → Supported root settings."
+                        )
+                    }
+                    requested
+                } else {
+                    when (deviceCodename) {
+                        "eureka" -> RootPayload.LANTERN_3
+                        "panther" -> RootPayload.LANTERN_3S
+                        else -> throw RootFailure(
+                            "No root payload for device '$deviceCodename'. Supported: " +
+                                "Quest 3 (eureka) and Quest 3S (panther). If this headset's " +
+                                "codename is unreadable, pick Lantern-3 or Lantern-3s " +
+                                "manually in Root → Supported root settings."
+                        )
+                    }
                 }
-                log("INFO", "Payload target: $deviceCodename ($payloadBinary)")
-                _state.update { it.copy(progress = "Staging payload…") }
+                log(
+                    "INFO",
+                    "Payload: ${target.label} · ${target.device} (${target.codename}) · " +
+                        if (requested == RootPayload.AUTO) "auto" else "selected"
+                )
+                _state.update { it.copy(progress = "Staging ${target.label}…") }
                 val payload = stagePayload()
-                val chosen = payload.firstOrNull { it.name == payloadBinary }
+                val chosen = payload.firstOrNull { it.name == target.asset }
                     ?: throw RootFailure(
-                        "The APK payload is missing $payloadBinary. Reinstall ROOTBEER " +
-                            "1.21 or newer."
+                        "The APK payload is missing ${target.asset}. Reinstall ROOTBEER " +
+                            "1.25 or newer."
                     )
                 // Push exactly one timer, always as /data/local/tmp/timer, so a
                 // stale binary from an older install can never be executed.
                 val selected = payload.filter {
                     it.name != "timer" &&
-                        it.name != "timer-eureka" &&
-                        it.name != "timer-panther"
+                        it.name != RootPayload.LANTERN_3.asset &&
+                        it.name != RootPayload.LANTERN_3S.asset
                 } + chosen
                 for ((index, file) in selected.withIndex()) {
-                    val remoteName = if (file.name == payloadBinary) "timer" else file.name
+                    val remoteName = if (file.name == target.asset) "timer" else file.name
                     log("EXEC", "Push $remoteName (${size(file.length())}) [${index + 1}/${selected.size}]")
                     adb.push(file, "/data/local/tmp/$remoteName")
                 }
@@ -366,12 +460,29 @@ class RootSession(
                         "chmod 755 /data/local/tmp/timer /data/local/tmp/submount /data/local/tmp/asuid " +
                         "/data/local/tmp/fixdir /data/local/tmp/session.sh " +
                         "/data/local/tmp/singularity_magisk.sh /data/local/tmp/rb_daemon " +
-                        "/data/local/tmp/rb_su"
+                        "/data/local/tmp/rb_su /data/local/tmp/guard.sh"
                 )
                 adb.shell(
                     "chmod 644 /data/local/tmp/librootbeer_su.so " +
                         "/data/local/tmp/singularity-Magisk.apk"
                 )
+
+                // A failed plant parks the exploit parent on purpose: it holds a
+                // zombie whose stale timer is only erased when that zombie is
+                // released. Launching a second timer in the same boot can drive
+                // that erase into live memory and panic the kernel, so refuse
+                // instead of silently starting another copy.
+                val parked = runCatching {
+                    adb.shell("pidof timer 2>/dev/null").output.trim()
+                }.getOrDefault("")
+                if (parked.isNotBlank()) {
+                    throw RootFailure(
+                        "A timer process from an earlier attempt is still alive " +
+                            "(pid ${parked.take(32)}). It is parked deliberately after a " +
+                            "failed plant and must not be run again in this boot. " +
+                            "Reboot the headset, reconnect ADB, then tap Retry."
+                    )
+                }
 
                 _state.update { it.copy(progress = "Running the exploit…") }
                 waitForSystemSettled()
@@ -386,7 +497,7 @@ class RootSession(
             val verified = runCatching {
                 adb.shell(
                     "grep -hE '^(uid=0|init_su_rc=|SESSION_DONE|payload_rc=|CAPS_LIMITED|" +
-                        "daemon_sock=|daemon_spare=|root_backend=)' " +
+                        "daemon_sock=|daemon_spare=|daemon_guard=|root_backend=|tmp_su=)' " +
                         "/data/local/tmp/session.log /debug_ramdisk/rootbeer_session.log 2>/dev/null"
                 ).output.trim()
             }.getOrDefault("")
@@ -426,6 +537,13 @@ class RootSession(
                 )
             }
             if (verified.isNotBlank()) verified.lineSequence().forEach { log("INFO", it) }
+            if (verified.contains("daemon_guard=missing")) {
+                log(
+                    "WARN",
+                    "The root supervisor was not staged; root will not repair itself " +
+                        "until the next session."
+                )
+            }
             if (result.isNotBlank()) result.lineSequence().forEach { log("INFO", it) }
 
             var softRebooted = false
@@ -639,6 +757,7 @@ class RootSession(
      */
     private suspend fun warmUpTracefs() {
         val warmupLog = "/data/local/tmp/rootbeer_warmup.log"
+        var lastText = ""
         for (attempt in 1..WARMUP_ATTEMPTS) {
             log("INFO", "Warming up tracefs ($attempt/$WARMUP_ATTEMPTS)…")
             runCatching {
@@ -654,8 +773,10 @@ class RootSession(
                 val text = runCatching {
                     adb.shell("cat $warmupLog 2>/dev/null").output
                 }.getOrDefault("")
+                lastText = text
                 val gateLine = text.lineSequence().firstOrNull {
-                    it.contains("TARGET_MISMATCH") || it.contains("BUILD_MISMATCH")
+                    it.contains("TARGET_MISMATCH") || it.contains("BUILD_MISMATCH") ||
+                        it.contains("KERNEL_MISMATCH")
                 }
                 if (gateLine != null) {
                     waitForTimerExit()
@@ -677,6 +798,14 @@ class RootSession(
             }
         }
         waitForTimerExit()
+        if (lastText.isNotBlank()) {
+            log("WARN", "Last warm-up output:")
+            lastText.lineSequence()
+                .filter { it.isNotBlank() }
+                .toList()
+                .takeLast(8)
+                .forEach { log("WARN", it) }
+        }
         log("WARN", "tracefs warm-up was inconclusive; continuing")
     }
 
@@ -715,11 +844,18 @@ class RootSession(
                 "mkdir -p /data/local/tmp/rb 2>/dev/null; " +
                 "chmod 0777 /data/local/tmp/rb 2>/dev/null; " +
                 "rm -f /data/local/tmp/session.log /data/local/tmp/rootbeer_exploit.log " +
-                "/data/local/tmp/rootbeer_result; " +
+                "/data/local/tmp/rootbeer_result /debug_ramdisk/rootbeer_session.log; " +
                 ": > /data/local/tmp/session.log; chmod 0666 /data/local/tmp/session.log; " +
                 ": > /data/local/tmp/rootbeer_result; chmod 0666 /data/local/tmp/rootbeer_result; " +
                 ": > /data/local/tmp/rootbeer_daemon.log; chmod 0666 /data/local/tmp/rootbeer_daemon.log"
         )
+        // The fallback log lives on a tmpfs the shell user cannot truncate. Read
+        // from the size it had before this attempt so a stale SESSION_DONE from
+        // an earlier run can never be mistaken for this one.
+        val fallbackOffset = runCatching {
+            adb.shell("wc -c < /debug_ramdisk/rootbeer_session.log 2>/dev/null")
+                .output.trim().toLongOrNull()
+        }.getOrNull() ?: 0L
         log(
             "EXEC",
             "Launching timer caps run session.sh" + if (attempt > 1) " (attempt $attempt)" else ""
@@ -729,22 +865,33 @@ class RootSession(
         // park while holding a failed-plant zombie). Keep the shell alive for a
         // moment so setsid() has definitely completed before adbd tears the
         // group down. Never kill the parked timer afterwards.
+        // Wrap the payload so its real exit status is recorded. The wrapper is
+        // only a session leader: the payload itself still parks on purpose
+        // after a plant, so a logged rc means the run ended without a session.
         val started = adb.shell(
-            "setsid /data/local/tmp/timer caps run /data/local/tmp/session.sh " +
+            "setsid sh -c '/data/local/tmp/timer caps run /data/local/tmp/session.sh; " +
+                "echo exploit_rc=\$?' " +
                 ">/data/local/tmp/rootbeer_exploit.log 2>&1 < /dev/null & " +
                 "sleep 2; echo started:$!"
         ).output.trim()
         log("INFO", started.ifBlank { "exploit started" })
 
         var seen = 0
+        var exploitSeen = 0
+        var missingPolls = 0
+        var lastExploitAt = 0L
+        var lastChangeAt = System.currentTimeMillis()
+        var lastHeartbeatAt = System.currentTimeMillis()
         val launchAt = System.currentTimeMillis()
         var checkedStart = false
         val deadline = launchAt + EXPLOIT_WINDOW_MS
         while (System.currentTimeMillis() < deadline) {
             delay(2_500)
-            val text = runCatching {
-                adb.shell("cat /data/local/tmp/session.log 2>/dev/null").output
-            }.getOrDefault("")
+            val now = System.currentTimeMillis()
+            // session.sh falls back to /debug_ramdisk when /data/local/tmp is
+            // not writable, so read both logs or a finished session can look
+            // like a stall.
+            val text = readSessionLogs(fallbackOffset)
             if (text.isNotBlank()) {
                 val lines = text.lineSequence().toList()
                 if (lines.size > seen) {
@@ -752,6 +899,7 @@ class RootSession(
                         if (line.isNotBlank()) log(tagFor(line), line)
                     }
                     seen = lines.size
+                    lastChangeAt = now
                 }
             }
             if (text.contains("SESSION_DONE")) {
@@ -762,19 +910,58 @@ class RootSession(
             val early = runCatching {
                 adb.shell("cat /data/local/tmp/rootbeer_exploit.log 2>/dev/null").output
             }.getOrDefault("")
+            // Stream the exploit's own output as it happens. Without this the
+            // UI shows nothing between launch and SESSION_DONE, which reads as
+            // a stall even when the payload is working.
+            if (early.isNotBlank()) {
+                val exploitLines = early.lineSequence().toList()
+                if (exploitLines.size > exploitSeen) {
+                    exploitLines.drop(exploitSeen)
+                        .filter { it.isNotBlank() }
+                        .forEach { line -> log(tagFor(line), "timer: $line") }
+                    exploitSeen = exploitLines.size
+                    lastExploitAt = now
+                    lastChangeAt = now
+                }
+            }
 
             // These are deliberate refusals, not transient tracefs failures.
             // Surface the device's own line immediately instead of waiting out
             // the exploit window and then reporting a timeout.
             val gateLine = early.lineSequence().firstOrNull {
-                it.contains("TARGET_MISMATCH") || it.contains("BUILD_MISMATCH")
+                it.contains("TARGET_MISMATCH") || it.contains("BUILD_MISMATCH") ||
+                        it.contains("KERNEL_MISMATCH")
             }
             if (gateLine != null) {
                 throw RootFailure(gateLine.removePrefix("[-] ").trim())
             }
 
+            // The payload parks for two reasons: a failed plant ("no successful
+            // plant") and a finished root shell that holds a failed-plant zombie.
+            // Only the first is fatal; the second means the session ran, so
+            // re-read both logs before judging it.
+            if (early.contains("PARKED=1")) {
+                if (hasSessionDone(fallbackOffset)) {
+                    log("OK", "Session finished (payload parked with held zombies)")
+                    return null
+                }
+                if (!early.contains("root shell finished")) {
+                    throw RootFailure(
+                        "The payload parked without planting root. ${tailOf(early)} " +
+                            "Reboot the headset before retrying."
+                    )
+                }
+                throw RootFailure(
+                    "The root shell finished but no SESSION_DONE was written. " +
+                        tailOf(early) +
+                        " Check /data/local/tmp/session.log and reboot before retrying."
+                )
+            }
+
             // Discovery and calibration finish before any child is spawned or
             // any slab is sprayed, so a failure there can be retried safely.
+            // This must run before the exit-status check: a payload that exits
+            // after "base calibration failed" is retryable, not fatal.
             val untouched = text.isBlank() &&
                 !early.contains("PARKED=1") &&
                 !early.contains("[+] child=") &&
@@ -787,7 +974,30 @@ class RootSession(
                 }
             }
 
-            if (!checkedStart && System.currentTimeMillis() - launchAt > 20_000L) {
+            // The wrapper logs the payload's exit status. The parent parks after
+            // a successful plant, so an rc here means the run ended without a
+            // session. Pre-plant failures were handled above and still retry.
+            val exploitRc = Regex("exploit_rc=(-?\\d+)").find(early)?.groupValues?.get(1)
+            if (exploitRc != null) {
+                // rc=0 is the normal success return when no failed-plant zombie
+                // had to be held; the session log still decides.
+                if (hasSessionDone(fallbackOffset)) {
+                    log("OK", "Session finished (exploit rc=$exploitRc)")
+                    return null
+                }
+                throw RootFailure(
+                    if (exploitRc == "0") {
+                        "The exploit exited cleanly but the session log has no " +
+                            "SESSION_DONE. " + tailOf(early) +
+                            " Check /data/local/tmp/rootbeer_exploit.log."
+                    } else {
+                        "The exploit exited with rc=$exploitRc before starting the session. " +
+                            tailOf(early) + " See /data/local/tmp/rootbeer_exploit.log."
+                    }
+                )
+            }
+
+            if (!checkedStart && now - launchAt > 20_000L) {
                 checkedStart = true
                 if (text.isBlank() && early.isBlank()) {
                     throw RootFailure(
@@ -798,6 +1008,48 @@ class RootSession(
                 if (early.isNotBlank()) {
                     log("INFO", "Exploit is running (${early.lineSequence().count()} log lines so far)")
                 }
+            }
+
+            // The parent parks on purpose, so a missing process means the whole
+            // session is gone: waiting out the window would only look like a
+            // hang. Give the detached start 25 s to settle first.
+            val alive = runCatching {
+                adb.shell("pidof timer 2>/dev/null").output.trim()
+            }.getOrDefault("")
+            // Require several consecutive blank probes: one slow or failed
+            // shell call must not abort a healthy session.
+            missingPolls = if (alive.isBlank()) missingPolls + 1 else 0
+            if (text.isBlank() && missingPolls >= 3 && now - launchAt > 25_000L) {
+                val tail = tailOf(early, 5)
+                throw RootFailure(
+                    "The exploit process exited before the session finished. " +
+                        (if (tail.isBlank()) "" else "Last output: $tail. ") +
+                        "Check /data/local/tmp/rootbeer_exploit.log and reboot before retrying."
+                )
+            }
+
+            // A silent payload is the one case the old flow hid for four
+            // minutes. Give a real run three minutes of quiet, then report the
+            // exact tail so the stall point is visible.
+            if (text.isBlank() && now - lastChangeAt > EXPLOIT_IDLE_MS &&
+                now - launchAt > 30_000L
+            ) {
+                throw RootFailure(
+                    "The payload produced no output for ${EXPLOIT_IDLE_MS / 1000} seconds. " +
+                        "Last output: ${tailOf(early).ifBlank { "(none)" }} " +
+                        "Check /data/local/tmp/rootbeer_exploit.log and reboot before retrying."
+                )
+            }
+
+            if (now - lastHeartbeatAt > 45_000L) {
+                lastHeartbeatAt = now
+                val waited = (now - launchAt) / 1000
+                val lastOutput = if (lastExploitAt == 0L) "none"
+                else "${(now - lastExploitAt) / 1000}s ago"
+                log(
+                    "INFO",
+                    "Still working · ${waited}s elapsed · last timer output $lastOutput"
+                )
             }
             if (!currentCoroutineContext().isActive) return null
         }
@@ -830,7 +1082,12 @@ class RootSession(
             for (name in names) {
                 val out = File(dir, "$name.tmp")
                 context.assets.open("payload/$name").use { input ->
-                    out.outputStream().use { output -> input.copyTo(output) }
+                    if (PayloadText.isScript(name)) {
+                        val text = input.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        out.writeText(PayloadText.normalizeScript(text), Charsets.UTF_8)
+                    } else {
+                        out.outputStream().use { output -> input.copyTo(output) }
+                    }
                 }
                 val target = File(dir, name)
                 if (!out.renameTo(target)) {
@@ -927,7 +1184,26 @@ class RootSession(
 
     private fun appVersion(): String = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName
-    }.getOrNull().orEmpty().ifBlank { "1.11" }
+    }.getOrNull().orEmpty().ifBlank { "1.28" }
+
+    /** Reads session.log plus only the new bytes of the tmpfs fallback log. */
+    private suspend fun readSessionLogs(fallbackOffset: Long): String = runCatching {
+        adb.shell(
+            "cat /data/local/tmp/session.log 2>/dev/null; echo; " +
+                "if [ -r /debug_ramdisk/rootbeer_session.log ]; then " +
+                "tail -c +${fallbackOffset + 1} /debug_ramdisk/rootbeer_session.log " +
+                "2>/dev/null; fi"
+        ).output
+    }.getOrDefault("")
+
+    private suspend fun hasSessionDone(fallbackOffset: Long): Boolean =
+        readSessionLogs(fallbackOffset).contains("SESSION_DONE")
+
+    private fun tailOf(text: String, lines: Int = 12): String = text.lineSequence()
+        .filter { it.isNotBlank() }
+        .toList()
+        .takeLast(lines)
+        .joinToString(" | ")
 
     private fun size(bytes: Long): String = when {
         bytes >= 1024 * 1024 -> String.format(Locale.US, "%.1f MB", bytes / 1024.0 / 1024.0)
@@ -946,10 +1222,13 @@ class RootSession(
         const val POLICY_ALLOW = 2
         const val POLICY_RESTRICT = 3
 
-        private const val FLOW_TIMEOUT_MS = 10 * 60_000L
+        private const val FLOW_TIMEOUT_MS = 15 * 60_000L
         private const val AFTER_REBOOT_POLLS = 48
         private const val AFTER_REBOOT_DELAY_MS = 4_000L
-        private const val EXPLOIT_WINDOW_MS = 4 * 60_000L
+        // The window is a hard ceiling, not a deadline: a payload that keeps
+        // printing is allowed to finish. Silence is handled by EXPLOIT_IDLE_MS.
+        private const val EXPLOIT_WINDOW_MS = 9 * 60_000L
+        private const val EXPLOIT_IDLE_MS = 3 * 60_000L
         private const val EXPLOIT_ATTEMPTS = 2
         private const val DAEMON_PROBE_ATTEMPTS = 3
         private const val WARMUP_ATTEMPTS = 2

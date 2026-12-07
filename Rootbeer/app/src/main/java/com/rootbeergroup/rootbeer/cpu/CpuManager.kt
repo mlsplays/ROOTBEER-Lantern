@@ -1,6 +1,7 @@
 package com.rootbeergroup.rootbeer.cpu
 
 import android.content.Context
+import com.rootbeergroup.rootbeer.adb.AdbController
 import com.rootbeergroup.rootbeer.core.ActivityLog
 import com.rootbeergroup.rootbeer.core.RootOps
 import kotlinx.coroutines.Dispatchers
@@ -121,6 +122,7 @@ object CpuRules {
 class CpuManager(
     context: Context,
     private val log: ActivityLog,
+    private val adb: AdbController,
 ) {
 
     private val prefs = context.getSharedPreferences("rootbeer_cpu", Context.MODE_PRIVATE)
@@ -163,7 +165,7 @@ class CpuManager(
             append("echo \$D/scaling_governor; cat \$D/scaling_min_freq; ")
             append("cat \$D/scaling_max_freq; cat \$D/scaling_cur_freq")
         }
-        val result = RootOps.runAsRoot(command, timeoutMs = 12_000)
+        val result = RootOps.runAsRoot(command, timeoutMs = 12_000, adb = adb)
             ?: return@withContext CpuApplyResult(
                 false,
                 "Root is not available, so this policy cannot be changed. Reads still work.",

@@ -9,22 +9,33 @@ Quest 3 / Quest 3S exploit based on **CVE-2026-98260**. Developed by the Rootbee
 
 ## Compatibility
 
-> **PATCHED ON LATEST 2.10!** The payload is calibrated per device and exact
-> incremental. It refuses any other build instead of running against
-> unverified addresses.
+Each payload is calibrated per device and per kernel image. The gate compares
+`ro.product.device` and `uname -r` against **two symbol-verified kernel
+profiles** for each headset; a different kernel is refused instead of running
+against unverified addresses.
 
-- **Quest 3 (confirmed):** incremental `53145330026600520`. Other builds exit
-  `BUILD_MISMATCH` before tracefs.
-- **Quest 3S (payload built and gated; on-device verification pending):**
-  `4183210015200610`. Other builds exit `BUILD_MISMATCH`.
-- Anything above these is patched and **cannot** be rooted unless you paid for
-  **ROOTBEER-Valkyrie**, which may work on the latest versions.
+- **Quest 3:** OS build `53145330026600520`, kernel
+  `5.10.252-g6deb404545b9` is confirmed end-to-end. OS build
+  `53145330033300520`, kernel `5.10.252-g5f77d6a0d7d3`, is symbol-verified
+  from its own `boot.img`/vmlinux (all three payload addresses are identical);
+  a full root run on that exact build is still pending.
+- **Quest 3S (field-reported working; not re-verified in this change):**
+  OS build `4183210021300610`, kernel `5.10.252-g5f77d6a0d7d3`; and the older
+  `5.10.252-g6deb404545b9` build. The 5f77 image was extracted from the public
+  OTA and its `do_timer_create`, `selinux_state` and
+  `sysctl_perf_event_paranoid` addresses are identical to the verified 6deb
+  payload.
+- Any other kernel release exits `KERNEL_MISMATCH` before tracefs. The OS
+  incremental is logged but is not the gate; several system builds ship the
+  same kernel image.
+- Anything above these kernel profiles is patched and **cannot** be rooted
+  unless you paid for **ROOTBEER-Valkyrie**, which may work on newer versions.
 
 | | |
 |---|---|
 | Device | Meta Quest 3 (`eureka`), 6 CPUs, ~7.94 GB RAM |
 | OS | HorizonOS 2.10.0, Android 14 (`UP1A.231005.007.A1`) |
-| Kernel | `5.10.252-g6deb404545b9`, arm64, 4 KiB pages, 39-bit VA |
+| Kernel | `5.10.252-g6deb404545b9` or `5.10.252-g5f77d6a0d7d3`, arm64, 4 KiB pages, 39-bit VA |
 | Result | `uid=0(root)` + `CAP_SYS_ADMIN` + **Permissive**, then runtime MagiskSU for apps |
 
 ---
@@ -37,11 +48,12 @@ Quest 3 payload from ever running on a Quest 3S, and vice versa.
 
 | Binary | Device | Build the addresses come from |
 |---|---|---|
-| `bin/timer-eureka` | Quest 3 (`eureka`) | `53145330026600520` |
-| `bin/timer-panther` | Quest 3S (`panther`) | `4183210015200610` |
+| `bin/Lantern-3` | Quest 3 (`eureka`) | `53145330026600520` (6deb) / `53145330033300520` (5f77) |
+| `bin/Lantern-3s` | Quest 3S (`panther`) | `4183210021300610` (5f77) / older 6deb build |
 
-Addresses were read from each device's own vmlinux (`llvm-nm`) and the Quest 3
-values match the previously verified build exactly:
+Addresses were read from each device's own vmlinux (`llvm-nm`). They are
+identical in the 6deb and 5f77 images, so both accepted kernels share one
+binary per device:
 
 | Symbol | Quest 3 | Quest 3S |
 |---|---|---|
@@ -51,15 +63,24 @@ values match the previously verified build exactly:
 | `sysctl_perf_event_paranoid` | `0xffffffc00a6fa208` | `0xffffffc00a6ea208` |
 
 Both binaries check `ro.product.device` before touching tracefs. The wrong
-payload exits with `TARGET_MISMATCH` and does not trace, spray or write. If the
-device build is not the incremental the addresses and slab geometry were
-calibrated for, the payload logs `BUILD_MISMATCH` and exits 5 before tracefs;
-it does not run an exploit against an uncalibrated image. `bin/timer` remains as
-a Quest 3 alias for old scripts.
+payload exits with `TARGET_MISMATCH` and does not trace, spray or write. The
+kernel gate accepts exactly the calibrated releases (`5.10.252-g6deb404545b9`
+and `5.10.252-g5f77d6a0d7d3`); the OS incremental is logged but not required.
+A different kernel logs `KERNEL_MISMATCH` and exits 5 before tracefs. It does
+not run an exploit against an uncalibrated kernel. `bin/timer` remains as a
+Quest 3 alias for old scripts.
 
-In the APK both binaries are bundled as assets. The app reads the connected
-device's `ro.product.device` and pushes only the matching one as
-`/data/local/tmp/timer`.
+The 5f77 images were extracted from the public v2.10 OTA payloads; their
+reconstructed-vmlinux SHA-256 values are in `reference/payload-targets.md`.
+They are not checked in (device-derived and large).
+
+In the APK both binaries are bundled as assets (`Lantern-3` and `Lantern-3s`).
+The root flow defaults to reading the connected device's `ro.product.device`
+and pushing only the matching one as `/data/local/tmp/timer`. Root → Supported
+root settings (and Settings → Root behaviour) also offers an explicit
+`Lantern-3` / `Lantern-3s` choice for a headset whose codename cannot be read.
+A manual choice that contradicts `ro.product.device` is rejected before
+anything is pushed.
 
 ## What this actually gets you
 
@@ -113,6 +134,45 @@ the exact `magisk64` inode is bind-mounted in as `su`. The daemon's
 
 Verified app UIDs: `10175` (Singularity), `10176` (Root Checker) and `10162`
 (Magisk manager) all return `uid=0`.
+
+In the field, Magisk bootstraps on some Quest 3 / 3S units and not others. The
+session therefore treats the uid-0 daemon as the guaranteed backend and keeps
+it alive as a hot spare; `root_backend=daemon` is a working root session, not a
+failure.
+
+### Keeping runtime root alive
+
+A runtime-only root has no boot patch to restore it. `session.sh` starts
+`scripts/guard.sh` after a successful session; it runs detached for 12 hours and
+repairs the failures that made root look unstable:
+
+- restarts `magiskd` if it dies (permissive boots, after the bootstrap window);
+- rebuilds the in-memory `/system/bin` mirror when the running `magiskd` inode
+  changed, which otherwise leaves every app's `su` denied while root `su` works;
+- re-seeds newly installed apps as Deny so they cannot block on the VR approval
+  prompt that never renders.
+- publishes `/data/local/tmp/su` for native root tools that hard-code that
+  path (Quest Tools, several patchers), and recreates it at guard start or after
+  a mirror rebuild.
+
+The guard writes nothing to a partition and never restarts zygote. Separately,
+Rootbeer refuses to run the exploit again while a parked `timer` from an earlier
+failed plant is alive; reboot instead.
+
+### Frida under this root
+
+`frida-server` must run as uid 0 **with `CAP_SYS_PTRACE`** and be reachable
+outside its own UID. Three things follow:
+
+- A server started from the adb shell (uid 2000) cannot attach to apps, and the
+  shell cannot even kill it.
+- `CAP_SYS_PTRACE` is not guaranteed by every root path and varies with
+  firmware. On the Quest 3 used for this work both the uid-0 daemon and a
+  Magisk-launched server reported bit 19; the app probes the actual `CapEff`
+  rather than assuming either.
+- Rootbeer launches Frida through the qualifying backend (the daemon when it
+  qualifies, because it never opens the VR approval prompt), reports the real
+  uid/backend, and runs Stop/Uninstall through the same backend.
 
 ### ⚠️ Partition safety
 
@@ -201,8 +261,8 @@ Use NDK r27+ API-34 clang. API 21 links but fails TLS alignment for a static
 binary.
 
 ```sh
-aarch64-linux-android34-clang -static -O2 -Wall -pthread -DTARGET_EUREKA  -o timer-eureka  timer_clean.c
-aarch64-linux-android34-clang -static -O2 -Wall -pthread -DTARGET_PANTHER -o timer-panther timer_clean.c
+aarch64-linux-android34-clang -static -O2 -Wall -pthread -DTARGET_EUREKA  -o Lantern-3  timer_clean.c
+aarch64-linux-android34-clang -static -O2 -Wall -pthread -DTARGET_PANTHER -o Lantern-3s timer_clean.c
 ```
 
 Equivalent generic line (if your NDK defaults to a new enough API):
@@ -219,11 +279,11 @@ aarch64-linux-android34-clang -static -O2 -o asuid    tools/asuid.c
 aarch64-linux-android34-clang -static -O2 -o fixdir   tools/fixdir.c
 ```
 
-Prebuilt arm64 binaries are in `bin/` (`timer-eureka`, `timer-panther`,
-`submount`, `asuid`, `fixdir`). The Quest 3 binary keeps the previously
-verified constants but was rebuilt with the target gate; re-verify it on
-hardware after this release. The Quest 3S binary uses the same source with
-panther's own addresses and is selected automatically by the app.
+Prebuilt arm64 binaries are in `bin/` (`Lantern-3`, `Lantern-3s`, `submount`,
+`asuid`, `fixdir`). The Quest 3 binary keeps the previously verified constants
+but was rebuilt with the target gate; re-verify it on hardware after this
+release. The Quest 3S binary uses the same source with panther's own addresses
+and is selected automatically (or explicitly from the root settings).
 
 ## Quick start (after every reboot)
 
@@ -232,17 +292,18 @@ is runtime-only:
 
 ```sh
 # 1. push the payload
-# Quest 3: push the eureka build as `timer`
-adb push bin/timer-eureka /data/local/tmp/timer
-# Quest 3S: push the panther build instead
-# adb push bin/timer-panther /data/local/tmp/timer
+# Quest 3: push the Quest 3 build as `timer`
+adb push bin/Lantern-3 /data/local/tmp/timer
+# Quest 3S: push the Quest 3S build instead
+# adb push bin/Lantern-3s /data/local/tmp/timer
 adb push bin/submount bin/asuid bin/fixdir /data/local/tmp/
 adb push magisk/singularity_magisk.sh /data/local/tmp/
-adb push scripts/session.sh /data/local/tmp/
+adb push scripts/session.sh scripts/guard.sh /data/local/tmp/
 adb push singularity-Magisk.apk /data/local/tmp/
 adb shell chmod 755 /data/local/tmp/timer /data/local/tmp/submount \
   /data/local/tmp/asuid /data/local/tmp/fixdir \
-  /data/local/tmp/session.sh /data/local/tmp/singularity_magisk.sh
+  /data/local/tmp/session.sh /data/local/tmp/singularity_magisk.sh \
+  /data/local/tmp/guard.sh
 
 # 2. one shot: caps root + permissive, then Magisk + in-RAM su + verify
 adb shell /data/local/tmp/timer caps run /data/local/tmp/session.sh
@@ -358,7 +419,7 @@ context=u:r:shell:s0
 timer_clean.c   single-file exploit (build target)
 README.md       this file
 STATUS.md       verified run notes and handoff
-bin/            arm64 binaries (timer-eureka, timer-panther, submount, asuid, fixdir)
+bin/            arm64 binaries (Lantern-3, Lantern-3s, submount, asuid, fixdir)
 magisk/         Singularity Magisk payload (runtime, no boot patch)
 tools/          source for submount/asuid/fixdir
 scripts/        session.sh (one-shot) and verify.sh

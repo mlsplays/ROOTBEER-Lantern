@@ -56,38 +56,66 @@ done
 # --- uid-0 daemon: always start it first -------------------------------------
 # This is the guaranteed backend. It is started before the Magisk payload,
 # before any /system/bin mount, and before any privileged command that can
-# destabilise adbd. The socket is abstract, so a uid-0 child without
-# CAP_DAC_OVERRIDE does not need a writable directory or CAP_CHOWN.
+# destabilise adbd. rb_daemon itself walks the writable filesystem sockets and
+# then the abstract socket. Do NOT force RB_SOCK here: a daemon launched with
+# only RB_SOCK=@rootbeer_daemon has no fallback if SELinux denies the abstract
+# bind, which is how the enforcing Quest 3S ended up with no backend at all.
 DAEMON=/data/local/tmp/rb_daemon
 RBSU=/data/local/tmp/rb_su
 DLOG=/data/local/tmp/rootbeer_daemon.log
 FALLBACK=none
-SOCK="@rootbeer_daemon"
 DAEMON_STARTED=no
 DAEMON_ROOT=no
+DAEMON_GUARD=no
 
-echo "daemon_sock=$SOCK"
-if [ -x "$DAEMON" ] && [ -x "$RBSU" ]; then
-  : > "$DLOG" 2>/dev/null
-  chmod 666 "$DLOG" 2>/dev/null
-  # rb_daemon double-forks and calls setsid() itself, so no outer setsid is
-  # needed. Clear LD_PRELOAD so the su-prompt shim is not loaded into it.
-  RB_SOCK="$SOCK" LD_PRELOAD= "$DAEMON" >>"$DLOG" 2>&1 < /dev/null &
-  DAEMON_STARTED=yes
-  unset RB_SOCK
+probe_daemon() {
   i=0
-  while [ "$i" -lt 30 ]; do
+  while [ "$i" -lt 40 ]; do
     if "$RBSU" -c 'id -u' 2>/dev/null | grep -qx 0; then
       DAEMON_ROOT=yes
-      break
+      return 0
     fi
     sleep 0.2 2>/dev/null || sleep 1
     i=$((i + 1))
   done
+  return 1
+}
+
+stop_stale_daemon() {
+  for p in $(pidof rb_daemon 2>/dev/null); do
+    kill -9 "$p" 2>/dev/null
+  done
+  rm -f /data/local/tmp/rootbeer_daemon.sock \
+        /data/local/tmp/rb/rootbeer_daemon.sock \
+        /dev/rootbeer_daemon.sock 2>/dev/null
+}
+
+DAEMON_SOCK=auto
+if [ -x "$DAEMON" ] && [ -x "$RBSU" ]; then
+  : > "$DLOG" 2>/dev/null
+  chmod 666 "$DLOG" 2>/dev/null
+  # A previous attempt can leave a shell-owned daemon behind. It answers
+  # locally but cannot return uid 0, so it must not make the new daemon exit.
+  stop_stale_daemon
+  # rb_daemon double-forks and calls setsid() itself, so no outer setsid is
+  # needed. Clear LD_PRELOAD so the su-prompt shim is not loaded into it.
+  LD_PRELOAD= "$DAEMON" >>"$DLOG" 2>&1 < /dev/null &
+  DAEMON_STARTED=yes
+  probe_daemon || true
+  if [ "$DAEMON_ROOT" != yes ]; then
+    echo "daemon probe failed; retrying with /data/local/tmp/rb socket"
+    stop_stale_daemon
+    RB_SOCK=/data/local/tmp/rb/rootbeer_daemon.sock LD_PRELOAD= "$DAEMON" \
+      >>"$DLOG" 2>&1 < /dev/null &
+    probe_daemon || true
+  fi
 else
   echo "WARNING: fallback daemon binaries are missing or not executable"
   ls -l "$DAEMON" "$RBSU" 2>&1
 fi
+DAEMON_SOCK=$(sed -n 's/^rb_daemon: listening on //p' "$DLOG" 2>/dev/null | tail -n 1)
+[ -n "$DAEMON_SOCK" ] || DAEMON_SOCK=none
+echo "daemon_sock=$DAEMON_SOCK"
 echo "daemon_start=$DAEMON_STARTED"
 echo "daemon_probe=$DAEMON_ROOT"
 if [ "$DAEMON_ROOT" != yes ]; then
@@ -101,37 +129,24 @@ if [ "$DAEMON_ROOT" != yes ]; then
   pidof rb_daemon 2>&1
 fi
 
-# A zygote restart (the soft-reboot setting) can take magiskd with it, and an
-# adbd crash has been observed to SIGKILL untracked uid-0 children. Keep a
-# tiny detached guard that re-arms the daemon for a few minutes, so root is
-# still there when the app comes back after the UI reload.
-if [ "$DAEMON_ROOT" = yes ]; then
-  GUARD=/data/local/tmp/rootbeer_daemon_guard.sh
-  cat > "$GUARD" <<'RB_GUARD'
-#!/system/bin/sh
-# Rootbeer V1.11 daemon guard: restore the uid-0 backend after a soft reboot.
-sleep 15
-i=0
-while [ "$i" -lt 90 ]; do
-  if ! /data/local/tmp/rb_su -c 'id -u' 2>/dev/null | grep -qx 0; then
-    RB_SOCK="@rootbeer_daemon" LD_PRELOAD= /data/local/tmp/rb_daemon \
-      >>/data/local/tmp/rootbeer_daemon.log 2>&1 < /dev/null
-    sleep 1
-  fi
-  sleep 4
-  i=$((i + 1))
-done
-RB_GUARD
-  chmod 755 "$GUARD" 2>/dev/null
-  setsid "$GUARD" >/dev/null 2>&1 < /dev/null &
-  echo "daemon_guard=started"
-fi
+# The detached guard is started at the end of the session (see below). Keeping
+# it out of the bootstrap window means it can never race the Magisk payload by
+# restarting magiskd while the payload is still installing.
 
 # Magisk needs SELinux permissive: it writes /data/adb/magisk, starts
 # magiskd, and creates its /debug_ramdisk mount. On a headset where the
 # exploit could not clear enforce, every one of those steps is denied, so do
 # not waste the session (or risk a zygote/adbd crash) on it.
 ENF=$(cat /sys/fs/selinux/enforce 2>/dev/null)
+if [ "$ENF" != "0" ]; then
+  # The caps path clears selinux_state directly, but on a kernel whose slide
+  # could not be verified this is the remaining chance to get permissive
+  # without an image write. It is harmless when SELinux denies it.
+  echo "SELinux enforce=$ENF; trying setenforce 0 with the landed capabilities"
+  setenforce 0 2>&1 || true
+  [ -w /sys/fs/selinux/enforce ] && echo 0 > /sys/fs/selinux/enforce 2>/dev/null || true
+  ENF=$(cat /sys/fs/selinux/enforce 2>/dev/null)
+fi
 MAGISK_ATTEMPT=yes
 if [ "$ENF" != "0" ]; then
   echo "SELinux enforce=$ENF: skipping the Magisk bootstrap (requires permissive)"
@@ -161,15 +176,42 @@ if [ "$MAGISK_ATTEMPT" = yes ]; then
   # but not CAP_DAC_OVERRIDE. Create the parent as the /data owner (uid 1000)
   # with mode 0773 so the uid-0 payload can traverse it and create children;
   # Magisk's own chmod 0700 is best-effort (`log_ok()`) and may be skipped.
-  if [ ! -d /data/adb ]; then
+  ADB_USABLE=no
+  if [ -d /data/adb ]; then
+    if ( : > /data/adb/.rootbeer_write_probe ) 2>/dev/null; then
+      rm -f /data/adb/.rootbeer_write_probe 2>/dev/null
+      ADB_USABLE=yes
+    fi
+  else
     DATA_UID=$(stat -c %u /data 2>/dev/null)
     [ -n "$DATA_UID" ] || DATA_UID=1000
     echo "creating /data/adb via asuid $DATA_UID (CAP_SETUID)"
     if /data/local/tmp/asuid "$DATA_UID" /system/bin/mkdir -m 0773 /data/adb 2>&1; then
+      ADB_USABLE=yes
       echo "/data/adb created: $(stat -c '%a %u:%g' /data/adb 2>/dev/null)"
     else
       echo "WARNING: could not create /data/adb"
     fi
+  fi
+
+  # A previous runtime Magisk can leave /data/adb root:root 0700. The exploit's
+  # uid-0 shell owns the directory but has no CAP_DAC_OVERRIDE, so it still
+  # cannot create /data/adb/magisk. Mounting a private tmpfs over it makes the
+  # shell the owner of a fresh directory and lets the payload bootstrap. The
+  # original contents are hidden only until reboot; mounting is skipped while
+  # magiskd is already alive so a working install is never covered.
+  if [ "$ADB_USABLE" != yes ] && [ -d /data/adb ] && ! pidof magiskd >/dev/null 2>&1; then
+    echo "WARNING: /data/adb is not writable by uid 0 (owner $(stat -c '%a %u:%g' /data/adb 2>/dev/null)); mounting a private tmpfs for this boot"
+    if mount -t tmpfs -o mode=0700,size=256m tmpfs /data/adb 2>&1; then
+      ADB_USABLE=yes
+      echo "adb_tmpfs=1 (the previous /data/adb is hidden until reboot)"
+    else
+      echo "WARNING: could not mount tmpfs on /data/adb; the Magisk bootstrap will fail"
+    fi
+  fi
+  if [ "$ADB_USABLE" = yes ]; then
+    mkdir -p /data/adb/magisk 2>/dev/null || true
+    echo "adb_usable=1 mode=$(stat -c '%a %u:%g' /data/adb 2>/dev/null)"
   fi
 
   echo "===== payload ====="
@@ -261,11 +303,21 @@ if [ "$MAGISK_ATTEMPT" = yes ]; then
   APPUID=$(pm list packages -U com.rootbeergroup.rootbeer 2>/dev/null |
     sed -n 's/.*uid:\([0-9]*\).*/\1/p' | head -n 1)
   if [ -n "$APPUID" ]; then
-    echo -n "app_uid_su="
-    timeout 10 /data/local/tmp/asuid "$APPUID" /system/bin/su -c 'id -u' 2>&1
-    echo "app_uid_su_rc=$?"
+    # Allow Rootbeer's own UID before asking su as that UID. Otherwise the
+    # unrenderable VR prompt blocks this verification and the whole session
+    # hangs here, even though magiskd is healthy.
+    if [ -x /debug_ramdisk/magisk64 ]; then
+      /debug_ramdisk/magisk64 --sqlite \
+        "INSERT OR REPLACE INTO policies(uid,policy,until,logging,notification) VALUES($APPUID,2,0,1,0)" \
+        >/dev/null 2>&1
+    fi
+    app_out=$(timeout -k 2 10 /data/local/tmp/asuid "$APPUID" /system/bin/su -c 'id -u' 2>&1)
+    app_rc=$?
+    app_out=$(printf '%s' "$app_out" | tr -d '\r')
+    echo "app_uid_su=$app_out"
+    echo "app_uid_su_rc=$app_rc"
   fi
-  timeout 15 /system/bin/su -c 'id' 2>&1
+  timeout -k 2 15 /system/bin/su -c 'id' 2>&1
   echo "init_su_rc=$?"
 
   echo "===== verify (zygote ns) ====="
@@ -314,12 +366,21 @@ elif [ "$DAEMON_ROOT" = yes ]; then
   FALLBACK=daemon
 elif [ "$DAEMON_STARTED" = yes ]; then
   echo "WARNING: fallback daemon did not answer"
-  echo "----- rootbeer_daemon.log -----"
-  cat "$DLOG" 2>/dev/null
-  echo "----- daemon paths -----"
-  ls -l "$DAEMON" "$RBSU" 2>&1
-  echo "----- daemon pids -----"
-  pidof rb_daemon 2>&1
+  # One last synchronous probe before giving up. The guard may have started a
+  # daemon after the early probe, and a socket can take a moment to appear.
+  sleep 1
+  if "$RBSU" -c 'id -u' 2>/dev/null | grep -qx 0; then
+    DAEMON_ROOT=yes
+    echo "Magisk su is not usable; using the uid-0 fallback daemon"
+    FALLBACK=daemon
+  else
+    echo "----- rootbeer_daemon.log -----"
+    cat "$DLOG" 2>/dev/null
+    echo "----- daemon paths -----"
+    ls -l "$DAEMON" "$RBSU" 2>&1
+    echo "----- daemon pids -----"
+    pidof rb_daemon 2>&1
+  fi
 fi
 echo "root_backend=$FALLBACK"
 [ "$DAEMON_STARTED" = yes ] && echo "daemon_spare=started"
@@ -360,6 +421,88 @@ if [ "$FALLBACK" = magisk ]; then
   fi
 fi
 
+# --- native root-tool compatibility -----------------------------------------
+# Some on-device root tools (Quest Tools, several patchers) look for
+# /data/local/tmp/su specifically instead of resolving `su` from PATH. When
+# that path is missing they run their file operations as their own app UID,
+# which cannot read another app's private native libraries in
+# /data/app/.../lib/<abi>/, so a patch fails with
+#   cp: .../libmain.so: Permission denied
+# Publish the verified Magisk su there. Nothing in this block executes the
+# file: /data/local/tmp is world-writable, so a planted binary must never be
+# run as this app's UID. Only a byte-identical copy of Magisk's su is replaced
+# (a copy fails Magisk's is_client() check for app UIDs); anything else is left
+# alone.
+# BEGIN tmp-su rule
+# Native root tools (Quest Tools and several patchers) hard-code this path.
+# Nothing here executes the file: /data/local/tmp is world-writable, so a
+# planted binary must never be run by the guard. Only a byte-identical copy of
+# Magisk's su is replaced (a copy fails Magisk's is_client() for app UIDs);
+# anything else is left alone.
+TMP_SU=/data/local/tmp/su
+SU_BIN=/system/bin/su
+tmp_su_is_link() { [ -L "$TMP_SU" ] && [ "$(readlink "$TMP_SU")" = "$SU_BIN" ]; }
+tmp_su_is_copy() { [ -f "$TMP_SU" ] && [ ! -L "$TMP_SU" ] && cmp -s "$TMP_SU" "$SU_BIN"; }
+tmp_su_link_atomic() {
+  rm -f "$TMP_SU.rootbeer-new" 2>/dev/null
+  ln -s "$SU_BIN" "$TMP_SU.rootbeer-new" 2>/dev/null || return 1
+  mv -f "$TMP_SU.rootbeer-new" "$TMP_SU" 2>/dev/null || {
+    rm -f "$TMP_SU.rootbeer-new" 2>/dev/null
+    return 1
+  }
+}
+ensure_tmp_su() {
+  if [ -L "$TMP_SU" ]; then
+    if tmp_su_is_link; then
+      echo "tmp_su=kept"
+    else
+      echo "tmp_su=kept (foreign symlink $(readlink "$TMP_SU" 2>/dev/null))"
+    fi
+    return 0
+  fi
+  if [ -e "$TMP_SU" ]; then
+    if tmp_su_is_copy; then
+      if mv -f "$TMP_SU" "$TMP_SU.rootbeer-bak" 2>/dev/null && tmp_su_link_atomic; then
+        echo "tmp_su=replaced (copy of Magisk su, backup kept)"
+        return 0
+      fi
+      if [ -e "$TMP_SU.rootbeer-bak" ] && [ ! -e "$TMP_SU" ] &&
+        mv -f "$TMP_SU.rootbeer-bak" "$TMP_SU" 2>/dev/null; then
+        echo "tmp_su=restored (replace failed)"
+      else
+        echo "tmp_su=replace_failed"
+      fi
+      return 1
+    fi
+    echo "tmp_su=kept (foreign file)"
+    return 0
+  fi
+  if tmp_su_link_atomic; then
+    echo "tmp_su=created"
+  else
+    echo "tmp_su=create_failed"
+    return 1
+  fi
+}
+# END tmp-su rule
+# Re-probe immediately before publishing: magiskd can restart between the
+# earlier check and here, leaving a mirror that answers root but rejects the
+# app UID through is_client(). Only then is the compatibility link safe.
+LINK_SU_OK=no
+if [ -n "$APPUID" ]; then
+  link_out=$(timeout -k 2 10 /data/local/tmp/asuid "$APPUID" /system/bin/su -c 'id -u' 2>&1)
+  link_rc=$?
+  link_out=$(printf '%s' "$link_out" | tr -d '\r')
+  echo "app_uid_su_link=$link_out"
+  echo "app_uid_su_link_rc=$link_rc"
+  [ "$link_rc" -eq 0 ] && [ "$link_out" = 0 ] && LINK_SU_OK=yes
+fi
+if [ "$FALLBACK" = magisk ] && [ "$LINK_SU_OK" = yes ]; then
+  ensure_tmp_su
+else
+  echo "tmp_su=skipped (Magisk mirror not app-UID verified)"
+fi
+
 # --- LED permissions ---------------------------------------------------------
 # /sys/class/leds/{red,green,blue}/brightness is owned by system:system with
 # mode 0640. The exploit lands uid 0 with CAP_SETUID/CAP_SETGID but *not*
@@ -375,6 +518,24 @@ if [ "$FALLBACK" = magisk ]; then
   echo "led_perm=$(ls -l /sys/class/leds/red/brightness 2>/dev/null | awk '{print $1}')"
 fi
 
+# --- root supervisor ---------------------------------------------------------
+# magiskd can die later (zygote restart, OOM), and a restarted daemon lives at
+# a new inode, which invalidates the in-memory /system/bin/su mirror. A newly
+# installed app also has no policy row and would block on the VR prompt that
+# cannot render. The guard repairs all three for 12 hours without another run
+# of the exploit. It only rebuilds the mirror while magiskd is alive.
+if [ "$DAEMON_STARTED" = yes ] || [ "$FALLBACK" = magisk ]; then
+  # The APK pushes this asset as guard.sh (RootSession keeps the asset name).
+  GUARD=/data/local/tmp/guard.sh
+  if [ -x "$GUARD" ]; then
+    setsid "$GUARD" >/dev/null 2>&1 < /dev/null &
+    DAEMON_GUARD=yes
+    echo "daemon_guard=started"
+  else
+    echo "daemon_guard=missing (asset not staged)"
+  fi
+fi
+
 RESULT=/data/local/tmp/rootbeer_result
 mgr=$(pm list packages 2>/dev/null | sed -n 's/^package://p' | grep -i magisk | head -n 1)
 [ -n "$mgr" ] || mgr=missing
@@ -385,9 +546,11 @@ mgr=$(pm list packages 2>/dev/null | sed -n 's/^package://p' | grep -i magisk | 
   echo "enforce=$(cat /sys/fs/selinux/enforce 2>/dev/null)"
   echo "su_path=$(test -e /system/bin/su && echo present || echo missing)"
   echo "root_backend=$FALLBACK"
-  echo "daemon_sock=${SOCK:-none}"
+  echo "tmp_su=$(ls -ld "$TMP_SU" 2>/dev/null | awk '{print $1, $NF}')"
+  echo "daemon_sock=$DAEMON_SOCK"
   echo "daemon_start=$DAEMON_STARTED"
   echo "daemon_probe=$DAEMON_ROOT"
+  echo "daemon_guard=$DAEMON_GUARD"
   echo "magisk_attempt=$MAGISK_ATTEMPT"
   echo "manager=$mgr"
 } > "$RESULT" 2>/dev/null

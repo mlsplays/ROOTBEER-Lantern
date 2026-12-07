@@ -17,53 +17,69 @@ const val DEFAULT_SYSTEM_PROMPT: String =
         "can check on their own device. Never invent device paths, package names or " +
         "API behaviour."
 
-data class AiProvider(
+/**
+ * OpenRouter is the only assistant backend in this build. The other presets
+ * (OpenAI, Groq, Ollama, custom endpoints) were removed on purpose, so every
+ * request goes to one endpoint.
+ */
+const val AI_BASE_URL: String = "https://openrouter.ai/api/v1"
+
+data class FreeModel(
     val id: String,
     val label: String,
-    val baseUrl: String,
-    val modelHint: String,
+    val context: Int,
     val note: String,
 )
 
 /**
- * Well-known OpenAI-compatible endpoints. They all accept the same
- * `/chat/completions` request shape, so one client covers them; the model name
- * stays editable because providers rename models over time.
+ * Free text models on OpenRouter at the time of this build. `pricing.prompt`
+ * and `pricing.completion` are both "0" for each entry and each one accepts and
+ * returns text. The list can be refreshed from `/models` at runtime, so a model
+ * that disappears or is re-priced stops being offered.
  */
-val AI_PROVIDERS: List<AiProvider> = listOf(
-    AiProvider(
-        id = "openai",
-        label = "OpenAI",
-        baseUrl = "https://api.openai.com/v1",
-        modelHint = "gpt-4o-mini",
-        note = "Requires an API key from platform.openai.com.",
+val FREE_MODELS: List<FreeModel> = listOf(
+    FreeModel(
+        id = "nvidia/nemotron-3-ultra-550b-a55b:free",
+        label = "Nemotron 3 Ultra",
+        context = 1_000_000,
+        note = "550B MoE (55B active). The strongest free reasoning model.",
     ),
-    AiProvider(
-        id = "openrouter",
-        label = "OpenRouter",
-        baseUrl = "https://openrouter.ai/api/v1",
-        modelHint = "openai/gpt-4o-mini",
-        note = "One key for many vendors. Model names are vendor/model.",
+    FreeModel(
+        id = "particle-ai/particle-1:free",
+        label = "Particle-1",
+        context = 1_048_576,
+        note = "1M context agentic coding model built on DeepSeek V4.1 Flash.",
     ),
-    AiProvider(
-        id = "groq",
-        label = "Groq",
-        baseUrl = "https://api.groq.com/openai/v1",
-        modelHint = "llama-3.3-70b-versatile",
-        note = "Low-latency hosted inference.",
+    FreeModel(
+        id = "nvidia/nemotron-3.5-super-vl:free",
+        label = "Nemotron 3.5 Super VL",
+        context = 1_000_000,
+        note = "120B MoE (12B active). Accepts text, images and video.",
     ),
-    AiProvider(
-        id = "ollama",
-        label = "Ollama (local)",
-        baseUrl = "http://127.0.0.1:11434/v1",
-        modelHint = "llama3.1",
-        note = "Runs on your own machine. No key required unless you set one.",
+    FreeModel(
+        id = "nvidia/nemotron-3.5-lightning:free",
+        label = "Nemotron 3.5 Lightning",
+        context = 1_000_000,
+        note = "30B MoE (3B active). The fastest free option.",
     ),
-    AiProvider(
-        id = "custom",
-        label = "Custom endpoint",
-        baseUrl = "",
-        modelHint = "",
-        note = "Any server that implements the OpenAI chat-completions API.",
+    FreeModel(
+        id = "~recursive/flint-latest:free",
+        label = "Flint (latest)",
+        context = 262_144,
+        note = "39.8B MoE coding model; always the newest Flint release.",
+    ),
+    FreeModel(
+        id = "google/gemma-4-31b-it:free",
+        label = "Gemma 4 31B",
+        context = 262_144,
+        note = "30.7B dense multimodal model from Google DeepMind.",
+    ),
+    FreeModel(
+        id = "openrouter/free",
+        label = "Free Models Router",
+        context = 200_000,
+        note = "Routes each request to whichever free model is available.",
     ),
 )
+
+val DEFAULT_FREE_MODEL: String = FREE_MODELS.first().id

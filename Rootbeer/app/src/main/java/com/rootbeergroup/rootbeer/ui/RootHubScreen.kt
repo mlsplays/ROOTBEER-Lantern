@@ -39,7 +39,6 @@ import com.rootbeergroup.rootbeer.RootbeerApp
 import com.rootbeergroup.rootbeer.adb.AdbState
 import com.rootbeergroup.rootbeer.core.DeviceInfo
 import com.rootbeergroup.rootbeer.core.DeviceSnapshot
-import com.rootbeergroup.rootbeer.core.RootOps
 import com.rootbeergroup.rootbeer.core.RootStatus
 import com.rootbeergroup.rootbeer.data.AppSettings
 import com.rootbeergroup.rootbeer.root.RootSession
@@ -67,15 +66,25 @@ fun RootHubScreen(
 
     LaunchedEffect(refreshToken, rootState.rooted) {
         checking = true
-        status = RootOps.detect()
-        device = DeviceInfo.snapshot(context)
+        // DeviceInfo already performs the root probe; reuse its result instead
+        // of running a second 6-second su/daemon probe and risking a
+        // contradictory pair of answers.
+        val snapshot = DeviceInfo.snapshot(context, adb = app.adb)
+        device = snapshot
+        status = snapshot.root
         checking = false
     }
 
     val resolved = status
-    // The direct su probe is the source of truth once it has run. The session
-    // flag only covers the moment before the first probe completes.
-    val available = resolved?.available ?: rootState.rooted
+    // The probe is the source of truth once it has run, with one exception:
+    // without ADB the app cannot reach the uid-0 daemon at all, so the last
+    // session result stands instead of flipping the card to "no root".
+    val available = when {
+        resolved == null -> rootState.rooted
+        resolved.available -> true
+        adbState !is AdbState.Connected -> rootState.rooted
+        else -> false
+    }
 
     PageColumn {
         BeerCard {
@@ -127,7 +136,13 @@ fun RootHubScreen(
             )
             KeyValueRow("Checked", formatEpoch(resolved?.checkedAt ?: 0))
             NoteBanner(
-                text = resolved?.detail ?: "Checking the su daemon…",
+                text = if (available && resolved?.available != true &&
+                    adbState !is AdbState.Connected
+                ) {
+                    "Last session reported root; reconnect ADB to verify it again."
+                } else {
+                    resolved?.detail ?: "Checking the su daemon…"
+                },
                 tone = if (available) NoteTone.INFO else NoteTone.WARN,
             )
         }
@@ -168,9 +183,14 @@ fun RootHubScreen(
             )
             ActionRow(
                 title = "Root apps",
-                subtitle = "Review and change the su policy for installed apps",
+                subtitle = if (resolved?.viaDaemon == true) {
+                    "Unavailable: Magisk is not running on this boot (daemon backend)"
+                } else {
+                    "Review and change the su policy for installed apps"
+                },
                 icon = Icons.Rounded.Apps,
                 onClick = onOpenApps,
+                enabled = resolved?.viaDaemon != true,
             )
             ActionRow(
                 title = "CPU governor",
@@ -184,6 +204,14 @@ fun RootHubScreen(
             CardHeader(
                 title = "Supported root settings",
                 subtitle = "These only affect the root flow, not the kernel.",
+            )
+            Text(
+                text = "Root payload",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            RootPayloadPicker(
+                selected = settings.rootPayload,
+                onSelect = { payload -> onUpdate { it.copy(rootPayload = payload) } },
             )
             SettingRow(
                 title = "Soft reboot after root",

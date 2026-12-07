@@ -17,6 +17,17 @@
     <!-- In-app OTA updates: download the signed release APK and hand it to the
          package installer. The platform still enforces the signing identity. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Rooty, the optional voice assistant. The microphone is used only while
+         the AI screen is open and voice is turned on. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <!-- Android 11 package visibility: without this query the system speech
+         service can be hidden from SpeechRecognizer.isRecognitionAvailable. -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
 
     <application
         android:name=".RootbeerApp"

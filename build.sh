@@ -11,12 +11,12 @@ CC="$TC/bin/aarch64-linux-android34-clang"
 [ -x "$CC" ] || { echo "missing $CC" >&2; exit 1; }
 
 mkdir -p bin
-"$CC" -static -O2 -Wall -pthread -DTARGET_EUREKA  -o bin/timer-eureka  timer_clean.c
-"$CC" -static -O2 -Wall -pthread -DTARGET_PANTHER -o bin/timer-panther timer_clean.c
+"$CC" -static -O2 -Wall -pthread -DTARGET_EUREKA  -o bin/Lantern-3  timer_clean.c
+"$CC" -static -O2 -Wall -pthread -DTARGET_PANTHER -o bin/Lantern-3s timer_clean.c
 # Legacy name: the Quest 3 binary, now device-gated.
-cp bin/timer-eureka bin/timer
+cp bin/Lantern-3 bin/timer
 "$CC" -static -O2 -Wall           -o bin/submount tools/submount.c
 "$CC" -static -O2 -Wall           -o bin/asuid    tools/asuid.c
 "$CC" -static -O2 -Wall           -o bin/fixdir   tools/fixdir.c
 
-echo "built: bin/timer bin/timer-eureka bin/timer-panther bin/submount bin/asuid bin/fixdir"
+echo "built: bin/timer bin/Lantern-3 bin/Lantern-3s bin/submount bin/asuid bin/fixdir"

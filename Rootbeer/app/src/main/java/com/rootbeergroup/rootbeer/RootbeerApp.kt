@@ -54,7 +54,7 @@ class RootbeerApp : Application() {
     val rootStatus: StateFlow<RootStatus?> = _rootStatus.asStateFlow()
 
     suspend fun probeRoot(): RootStatus {
-        val status = RootOps.detect()
+        val status = RootOps.detect(adb)
         _rootStatus.value = status
         return status
     }
@@ -66,7 +66,7 @@ class RootbeerApp : Application() {
         rootSession = RootSession(this, adb, settings)
         activity = ActivityLog(this)
         updater = Updater(this, activity)
-        cpu = CpuManager(this, activity)
+        cpu = CpuManager(this, activity, adb)
         mods = ModManager(this, activity)
         aiKeys = AiKeyStore(this)
         conversations = AiConversationStore(this)

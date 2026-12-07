@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import com.rootbeergroup.rootbeer.BuildConfig
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -16,10 +17,24 @@ import javax.crypto.spec.GCMParameterSpec
  *
  * If the Keystore is unavailable the save fails and the UI says so; it never
  * silently falls back to plaintext.
+ *
+ * A key can also be compiled into the APK from the untracked
+ * `local.properties` entry `openrouter.key`. That value is a build-time
+ * default: it is never written to preferences and can be overridden from the
+ * Setup screen. An embedded key is extractable from the APK, so a build that
+ * contains one is a private artifact.
  */
 class AiKeyStore(context: Context) {
 
     private val prefs = context.getSharedPreferences("rootbeer_ai", Context.MODE_PRIVATE)
+
+    /** The key compiled into this APK from local.properties, if any. */
+    fun builtInKey(): String? = BuildConfig.OPENROUTER_API_KEY.trim().ifBlank { null }
+
+    fun hasBuiltInKey(): Boolean = builtInKey() != null
+
+    /** True when the user saved a key from the Setup screen. */
+    fun hasStoredKey(): Boolean = stored()?.isNotBlank() == true
 
     fun hasKey(): Boolean = load()?.isNotBlank() == true
 
@@ -39,7 +54,14 @@ class AiKeyStore(context: Context) {
         }.isSuccess
     }
 
-    fun load(): String? = runCatching {
+    /** A stored key wins; otherwise the build-time key is used. */
+    fun load(): String? = stored()?.ifBlank { null } ?: builtInKey()
+
+    fun clear() {
+        prefs.edit().remove(KEY_ENVELOPE).apply()
+    }
+
+    private fun stored(): String? = runCatching {
         val payload = prefs.getString(KEY_ENVELOPE, null) ?: return null
         val parts = payload.split(":", limit = 2)
         if (parts.size != 2) return null
@@ -49,10 +71,6 @@ class AiKeyStore(context: Context) {
         cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, iv))
         String(cipher.doFinal(data), Charsets.UTF_8)
     }.getOrNull()
-
-    fun clear() {
-        prefs.edit().remove(KEY_ENVELOPE).apply()
-    }
 
     private fun secretKey(): SecretKey {
         val store = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }

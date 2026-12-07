@@ -167,7 +167,7 @@ fun DeveloperScreen(
         }
 
         androidx.compose.runtime.LaunchedEffect(Unit) {
-            snapshot = DeviceInfo.snapshot(context)
+            snapshot = DeviceInfo.snapshot(context, adb = app.adb)
         }
 
         Spacer(Modifier.size(16.dp))

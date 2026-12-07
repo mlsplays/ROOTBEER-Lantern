@@ -133,42 +133,58 @@ fun FridaScreen(
                     if (current?.running == true) "RUNNING" else "STOPPED",
                     if (current?.running == true) BeerGreen else MaterialTheme.colorScheme.outline,
                 )
+                if (current?.running == true) {
+                    StatusPill(
+                        if (current.privileged) "ROOT + PTRACE" else "LIMITED",
+                        if (current.privileged) BeerGreen else BeerAmber,
+                    )
+                }
             }
             KeyValueRow("Device ABI", current?.deviceAbi ?: "—", mono = true)
             KeyValueRow("Binary", current?.binaryPath.orEmpty().ifBlank { "not installed" }, mono = true)
             KeyValueRow("Version", current?.version.orEmpty().ifBlank { "not reported" })
             KeyValueRow("PID", current?.pid.orEmpty().ifBlank { "—" }, mono = true)
+            if (current?.running == true) {
+                KeyValueRow(
+                    "Running as",
+                    "uid ${current.serverUid.ifBlank { "?" }}" +
+                        (if (current.backend.isNotBlank()) " · ${current.backend}" else ""),
+                    mono = true,
+                )
+            }
             NoteBanner(current?.detail ?: "Reading the device…", NoteTone.INFO)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = {
                         busy = "start"
                         scope.launch {
-                            val result = app.frida.start()
+                            val launch = app.frida.start()
                             refresh()
                             busy = null
-                            val pid = result.output.trim()
-                            snackbarHostState.showSnackbar(
-                                if (pid.isNotBlank()) "frida-server started (pid $pid)"
-                                else "frida-server did not start: ${result.output.trim().take(100)}"
-                            )
+                            snackbarHostState.showSnackbar(launch.detail)
                         }
                     },
-                    enabled = connected && current?.installed == true && current?.running != true &&
+                    enabled = connected && current?.installed == true &&
+                        (current?.running != true || current?.privileged != true) &&
                         busy == null && authorized,
                 ) {
                     Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Start")
+                    Text(
+                        if (current?.running == true) "Restart as root" else "Start"
+                    )
                 }
                 OutlinedButton(
                     onClick = {
                         busy = "stop"
                         scope.launch {
-                            app.frida.stop()
+                            val result = app.frida.stop()
                             refresh()
                             busy = null
-                            snackbarHostState.showSnackbar("Stop requested")
+                            snackbarHostState.showSnackbar(
+                                if (result.output.contains("stopped")) "frida-server stopped"
+                                else "frida-server is still running: ${result.output.trim().take(100)}"
+                            )
                         }
                     },
                     enabled = connected && current?.running == true && busy == null,

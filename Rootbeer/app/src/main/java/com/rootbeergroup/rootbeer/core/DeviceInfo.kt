@@ -2,6 +2,7 @@ package com.rootbeergroup.rootbeer.core
 
 import android.app.ActivityManager
 import android.content.Context
+import com.rootbeergroup.rootbeer.adb.AdbController
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
@@ -58,7 +59,11 @@ data class DeviceSnapshot(
 
 object DeviceInfo {
 
-    suspend fun snapshot(context: Context, includeRoot: Boolean = true): DeviceSnapshot =
+    suspend fun snapshot(
+        context: Context,
+        includeRoot: Boolean = true,
+        adb: AdbController? = null,
+    ): DeviceSnapshot =
         withContext(Dispatchers.IO) {
             val activity = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
             val memory = ActivityManager.MemoryInfo().also { activity?.getMemoryInfo(it) }
@@ -133,7 +138,7 @@ object DeviceInfo {
                     }
                 },
                 kernel = System.getProperty("os.version").orEmpty(),
-                root = if (includeRoot) RootOps.detect() else RootStatus(),
+                root = if (includeRoot) RootOps.detect(adb) else RootStatus(),
             )
         }
 
