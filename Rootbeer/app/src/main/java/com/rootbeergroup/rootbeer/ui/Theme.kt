@@ -13,13 +13,28 @@ import androidx.compose.ui.platform.LocalContext
 import com.rootbeergroup.rootbeer.data.Accent
 import com.rootbeergroup.rootbeer.data.ThemeMode
 
-private val DarkBackground = Color(0xFF0E0F13)
-private val DarkSurface = Color(0xFF121419)
-private val DarkSurfaceLow = Color(0xFF171A20)
-private val DarkSurfaceHigh = Color(0xFF22262E)
-private val DarkOutline = Color(0xFF2E333D)
-private val DarkOnSurface = Color(0xFFE4E6EB)
-private val DarkOnVariant = Color(0xFFA9AFBC)
+// ROOTBEER v1.20 brand palette. Exposed so screens can use the exact values
+// without copying hex strings around.
+val BeerGreen = Color(0xFF27C45A)
+val BeerGreenDim = Color(0xFF1B8F41)
+val BeerGreenSoft = Color(0xFF123A22)
+val BeerBackground = Color(0xFF101410)
+val BeerCard = Color(0xFF17231A)
+val BeerCardHigh = Color(0xFF1E2C22)
+val BeerOutline = Color(0xFF2A3A2F)
+val BeerText = Color(0xFFE6EFE8)
+val BeerTextDim = Color(0xFFA7B8AC)
+val BeerAmber = Color(0xFFF0B85A)
+val BeerRed = Color(0xFFE4675F)
+val BeerBlue = Color(0xFF6FB3E0)
+
+private val DarkBackground = BeerBackground
+private val DarkSurface = Color(0xFF121A15)
+private val DarkSurfaceLow = BeerCard
+private val DarkSurfaceHigh = BeerCardHigh
+private val DarkOutline = BeerOutline
+private val DarkOnSurface = BeerText
+private val DarkOnVariant = BeerTextDim
 
 private data class AccentColors(
     val darkPrimary: Color,
@@ -31,6 +46,14 @@ private data class AccentColors(
 )
 
 private fun accentColors(accent: Accent): AccentColors = when (accent) {
+    Accent.GREEN -> AccentColors(
+        darkPrimary = BeerGreen,
+        darkContainer = BeerGreenSoft,
+        darkOnContainer = Color(0xFFC9F6D9),
+        lightPrimary = Color(0xFF146B34),
+        lightContainer = Color(0xFFC9F6D9),
+        lightOnContainer = Color(0xFF00210F),
+    )
     Accent.MAGENTA -> AccentColors(
         darkPrimary = Color(0xFFFF6FB5),
         darkContainer = Color(0xFF5C1139),
@@ -47,14 +70,6 @@ private fun accentColors(accent: Accent): AccentColors = when (accent) {
         lightContainer = Color(0xFFCDE5FF),
         lightOnContainer = Color(0xFF001D31),
     )
-    Accent.GREEN -> AccentColors(
-        darkPrimary = Color(0xFF76E0A1),
-        darkContainer = Color(0xFF00522B),
-        darkOnContainer = Color(0xFFC8F5D8),
-        lightPrimary = Color(0xFF006C3A),
-        lightContainer = Color(0xFFC8F5D8),
-        lightOnContainer = Color(0xFF002110),
-    )
     Accent.ORANGE -> AccentColors(
         darkPrimary = Color(0xFFFFB066),
         darkContainer = Color(0xFF6A3200),
@@ -63,7 +78,7 @@ private fun accentColors(accent: Accent): AccentColors = when (accent) {
         lightContainer = Color(0xFFFFDCC2),
         lightOnContainer = Color(0xFF351000),
     )
-    Accent.DYNAMIC -> accentColors(Accent.MAGENTA)
+    Accent.DYNAMIC -> accentColors(Accent.GREEN)
 }
 
 @Composable
@@ -85,32 +100,49 @@ fun RootbeerTheme(
         if (dark) {
             darkColorScheme(
                 primary = a.darkPrimary,
-                onPrimary = Color(0xFF1A0010),
+                onPrimary = Color(0xFF04150A),
                 primaryContainer = a.darkContainer,
                 onPrimaryContainer = a.darkOnContainer,
-                secondary = a.darkPrimary.copy(alpha = 0.78f),
-                tertiary = a.darkOnContainer,
+                secondary = a.darkPrimary.copy(alpha = 0.80f),
+                onSecondary = Color(0xFF04150A),
+                secondaryContainer = DarkSurfaceHigh,
+                onSecondaryContainer = DarkOnSurface,
+                tertiary = BeerAmber,
                 background = DarkBackground,
                 onBackground = DarkOnSurface,
                 surface = DarkSurface,
                 onSurface = DarkOnSurface,
                 surfaceVariant = DarkSurfaceHigh,
                 onSurfaceVariant = DarkOnVariant,
-                surfaceContainerLowest = Color(0xFF0A0B0E),
+                surfaceContainerLowest = Color(0xFF0B0F0C),
                 surfaceContainerLow = DarkSurfaceLow,
-                surfaceContainer = Color(0xFF1B1E25),
+                surfaceContainer = Color(0xFF1A271E),
                 surfaceContainerHigh = DarkSurfaceHigh,
-                surfaceContainerHighest = Color(0xFF2A2F39),
-                outline = Color(0xFF5A616E),
+                surfaceContainerHighest = Color(0xFF27372C),
+                outline = Color(0xFF4A5C4F),
                 outlineVariant = DarkOutline,
+                error = BeerRed,
+                onError = Color(0xFF2A0A08),
             )
         } else {
             lightColorScheme(
                 primary = a.lightPrimary,
+                onPrimary = Color.White,
                 primaryContainer = a.lightContainer,
                 onPrimaryContainer = a.lightOnContainer,
                 secondary = a.lightPrimary,
-                tertiary = a.lightPrimary,
+                tertiary = Color(0xFF7A5200),
+                background = Color(0xFFF4F8F4),
+                onBackground = Color(0xFF111812),
+                surface = Color(0xFFFAFCFA),
+                onSurface = Color(0xFF111812),
+                surfaceVariant = Color(0xFFE2EBE4),
+                onSurfaceVariant = Color(0xFF46564B),
+                surfaceContainerLow = Color(0xFFEDF4EE),
+                surfaceContainerHigh = Color(0xFFE4EDE6),
+                outline = Color(0xFF718277),
+                outlineVariant = Color(0xFFC6D3C9),
+                error = Color(0xFFB3261E),
             )
         }
     }

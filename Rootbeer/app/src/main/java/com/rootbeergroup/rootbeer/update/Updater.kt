@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
 import android.util.Log
+import com.rootbeergroup.rootbeer.core.ActivityLog
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +35,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * FileProvider. Android itself refuses the install if the signing key differs,
  * so the app can never be "updated" to a foreign build.
  */
-class Updater(private val context: Context) {
+class Updater(private val context: Context, private val log: ActivityLog? = null) {
 
     sealed interface State {
         data object Idle : State
@@ -86,11 +87,13 @@ class Updater(private val context: Context) {
                 )
                 if (!isNewer(latest, current)) {
                     _state.value = State.UpToDate(current, latest)
+                    log?.record("UPDATE", "No update available", "current=$current latest=$latest")
                 } else if (release.apkUrl == null) {
                     _state.value = State.Error(
                         "Release ${release.version} has no APK asset yet. Try again in a minute."
                     )
                 } else {
+                    log?.record("UPDATE", "Update available", latest)
                     _state.value = State.Available(
                         version = release.version,
                         notes = release.notes,
@@ -100,6 +103,7 @@ class Updater(private val context: Context) {
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "update check failed", e)
+                log?.record("UPDATE", "Update check failed", describe(e), ok = false)
                 _state.value = State.Error(describe(e))
             } finally {
                 busy.set(false)
@@ -153,9 +157,11 @@ class Updater(private val context: Context) {
 
                 verifyPackage(apk)
                 Log.i(TAG, "downloaded V${available.version} (${apk.length()} bytes)")
+                log?.record("UPDATE", "Downloaded ${available.version}", "${apk.length()} bytes")
                 _state.value = State.Ready(available.version, apk)
             } catch (e: Exception) {
                 Log.w(TAG, "update download failed", e)
+                log?.record("UPDATE", "Update download failed", describe(e), ok = false)
                 _state.value = State.Error(describe(e))
             } finally {
                 busy.set(false)
@@ -324,11 +330,31 @@ class Updater(private val context: Context) {
         val flags = PackageManager.GET_SIGNING_CERTIFICATES
         val info = context.packageManager.getPackageArchiveInfo(apk.absolutePath, flags)
             ?: throw IOException("The downloaded file is not a valid APK")
+        val incomingSigner = signerDigest(info)
+        val installedInfo = context.packageManager.getPackageInfo(
+            context.packageName,
+            PackageManager.GET_SIGNING_CERTIFICATES,
+        )
+        if (incomingSigner == null ||
+            !incomingSigner.equals(signerDigest(installedInfo), ignoreCase = true)
+        ) {
+            throw IOException(
+                "The downloaded APK is signed with a different certificate; Android would " +
+                    "refuse to install it."
+            )
+        }
         if (info.packageName != context.packageName) {
             throw IOException(
                 "The downloaded APK belongs to ${info.packageName}, not ${context.packageName}"
             )
         }
+    }
+
+    private fun signerDigest(info: android.content.pm.PackageInfo): String? {
+        val certificate = info.signingInfo?.apkContentsSigners?.firstOrNull() ?: return null
+        return java.security.MessageDigest.getInstance("SHA-256")
+            .digest(certificate.toByteArray())
+            .joinToString("") { "%02x".format(it) }
     }
 
     private fun describe(e: Exception): String {

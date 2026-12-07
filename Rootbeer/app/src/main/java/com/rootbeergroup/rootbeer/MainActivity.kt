@@ -2,25 +2,30 @@ package com.rootbeergroup.rootbeer
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -43,16 +48,33 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.rootbeergroup.rootbeer.adb.AdbState
+import com.rootbeergroup.rootbeer.core.DeviceInfo
+import com.rootbeergroup.rootbeer.core.DiagnosticReport
 import com.rootbeergroup.rootbeer.root.RootSession
+import com.rootbeergroup.rootbeer.ui.AiScreen
 import com.rootbeergroup.rootbeer.ui.AppsScreen
+import com.rootbeergroup.rootbeer.ui.CpuScreen
+import com.rootbeergroup.rootbeer.ui.Dest
+import com.rootbeergroup.rootbeer.ui.DeveloperScreen
+import com.rootbeergroup.rootbeer.ui.HomeScreen
+import com.rootbeergroup.rootbeer.ui.ModsScreen
 import com.rootbeergroup.rootbeer.ui.OkGreen
+import com.rootbeergroup.rootbeer.ui.RootHubScreen
 import com.rootbeergroup.rootbeer.ui.RootScreen
 import com.rootbeergroup.rootbeer.ui.RootbeerTheme
 import com.rootbeergroup.rootbeer.ui.SettingsScreen
 import com.rootbeergroup.rootbeer.ui.StatusDot
-import com.rootbeergroup.rootbeer.ui.openMagiskApp
+import com.rootbeergroup.rootbeer.ui.ToolsScreen
 import com.rootbeergroup.rootbeer.ui.openWirelessSettings
+import com.rootbeergroup.rootbeer.update.Updater
 import kotlinx.coroutines.launch
+
+/** A sub-page opened from Root or Tools; the rail keeps the primary destination. */
+private enum class Sub(val title: String) {
+    ROOT_FLOW("Root flow"),
+    ROOT_APPS("Root apps"),
+    CPU("CPU governor"),
+}
 
 class MainActivity : ComponentActivity() {
 
@@ -68,24 +90,35 @@ class MainActivity : ComponentActivity() {
             val adbState by app.adb.state.collectAsState()
             val rootState by app.rootSession.state.collectAsState()
             val updateState by app.updater.state.collectAsState()
+            val rootProbe by app.rootStatus.collectAsState()
 
             RootbeerTheme(mode = settings.themeMode, accent = settings.accent) {
                 val context = LocalContext.current
                 val snackbarHostState = remember { SnackbarHostState() }
                 val scope = rememberCoroutineScope()
-                var screen by rememberSaveable {
-                    mutableStateOf(if (intent?.getBooleanExtra("apps", false) == true) "apps" else "root")
+                var dest by rememberSaveable { mutableStateOf(Dest.HOME) }
+                var sub by rememberSaveable { mutableStateOf<Sub?>(null) }
+                var pendingApps by remember {
+                    mutableStateOf(intent?.getBooleanExtra("apps", false) == true)
                 }
+
+                val rootAvailable = rootState.rooted || rootProbe?.available == true
 
                 LaunchedEffect(Unit) {
                     app.rootSession.recoverOrphaned()
+                    app.probeRoot()
                     // Check the GitHub release channel on every app open.
                     app.updater.check()
+                    if (pendingApps) {
+                        pendingApps = false
+                        dest = Dest.ROOT
+                        sub = Sub.ROOT_APPS
+                    }
                 }
 
                 LaunchedEffect(settings.autoConnect) {
                     // Connect on open (and when the switch is turned on) so the
-                    // card shows live status without a tap. The paired key is
+                    // cards show live status without a tap. The paired key is
                     // reused; a missing pairing still updates the state and the
                     // UI then asks for the code.
                     if (settings.autoConnect &&
@@ -98,8 +131,10 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                LaunchedEffect(screen) {
-                    if (screen == "root" &&
+                LaunchedEffect(rootState.rooted) { app.probeRoot() }
+
+                LaunchedEffect(dest, sub) {
+                    if ((dest == Dest.ROOT || dest == Dest.HOME) &&
                         adbState is AdbState.Connected &&
                         rootState.phase != RootSession.Phase.ROOTING
                     ) {
@@ -107,141 +142,289 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                Scaffold(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    snackbarHost = { SnackbarHost(snackbarHostState) },
-                    topBar = {
-                        TopAppBar(
-                            title = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(9.dp),
-                                ) {
-                                    Text(
-                                        text = when (screen) {
-                                            "apps" -> "Root apps"
-                                            "settings" -> "Settings"
-                                            else -> "Rootbeer"
-                                        },
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                BackHandler(enabled = sub != null || dest != Dest.HOME) {
+                    if (sub != null) sub = null else dest = Dest.HOME
+                }
+
+                val installUpdate: () -> Unit = {
+                    if (app.updater.install() == Updater.InstallResult.NEEDS_PERMISSION) {
+                        scope.launch {
+                            snackbarHostState.showSnackbar(
+                                "Allow Rootbeer to install apps, then tap Install again"
+                            )
+                        }
+                    }
+                }
+
+                val exportReport: () -> Unit = {
+                    scope.launch {
+                        val snapshot = DeviceInfo.snapshot(context)
+                        val policies = app.cpu.snapshot().policies
+                        val file = DiagnosticReport.write(
+                            context = context,
+                            version = app.updater.currentVersion(),
+                            device = snapshot,
+                            settings = settings,
+                            adbState = adbState,
+                            rooted = rootAvailable,
+                            activity = app.activity.state.value,
+                            policies = policies,
+                            aiKeyPresent = app.aiKeys.hasKey(),
+                        )
+                        if (file != null) {
+                            DiagnosticReport.share(context, file)
+                            snackbarHostState.showSnackbar("Diagnostic report created")
+                        } else {
+                            snackbarHostState.showSnackbar("Could not create the report")
+                        }
+                    }
+                }
+
+                val openDestination: (Dest) -> Unit = { target ->
+                    dest = target
+                    sub = null
+                }
+
+                BoxWithConstraints {
+                    val wide = maxWidth >= 720.dp
+                    Scaffold(
+                        containerColor = MaterialTheme.colorScheme.background,
+                        snackbarHost = { SnackbarHost(snackbarHostState) },
+                        topBar = {
+                            TopAppBar(
+                                title = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(9.dp),
                                     ) {
                                         Text(
-                                            text = when {
-                                                rootState.rooted -> "ROOTED"
-                                                rootState.phase == RootSession.Phase.ROOTING -> "ROOTING"
-                                                else -> "LANTERN"
-                                            },
+                                            text = sub?.title ?: dest.label,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        ) {
+                                            Text(
+                                                text = when {
+                                                    rootAvailable -> "ROOTED"
+                                                    rootState.phase == RootSession.Phase.ROOTING ->
+                                                        "ROOTING"
+                                                    else -> "LANTERN"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (rootState.rooted) OkGreen
+                                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(
+                                                    horizontal = 8.dp,
+                                                    vertical = 3.dp,
+                                                ),
+                                            )
+                                        }
+                                    }
+                                },
+                                navigationIcon = {
+                                    if (sub != null || dest != Dest.HOME) {
+                                        IconButton(onClick = {
+                                            if (sub != null) sub = null else dest = Dest.HOME
+                                        }) {
+                                            Icon(
+                                                Icons.Rounded.ArrowBack,
+                                                contentDescription = "Back",
+                                            )
+                                        }
+                                    }
+                                },
+                                actions = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        StatusDot(
+                                            color = if (adbState is AdbState.Connected) OkGreen else
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                                    .copy(alpha = 0.55f),
+                                        )
+                                        Spacer(Modifier.width(2.dp))
+                                        Text(
+                                            text = if (adbState is AdbState.Connected) "ADB"
+                                            else "offline",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (rootState.rooted) OkGreen
-                                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(end = 4.dp),
+                                        )
+                                    }
+                                    if (dest != Dest.SETTINGS) {
+                                        IconButton(onClick = { openDestination(Dest.SETTINGS) }) {
+                                            Icon(
+                                                Icons.Rounded.Settings,
+                                                contentDescription = "Settings",
+                                            )
+                                        }
+                                    }
+                                },
+                                colors = TopAppBarDefaults.topAppBarColors(
+                                    containerColor = MaterialTheme.colorScheme.background,
+                                    titleContentColor = MaterialTheme.colorScheme.onBackground,
+                                ),
+                            )
+                        },
+                        bottomBar = {
+                            if (!wide) {
+                                NavigationBar(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                ) {
+                                    Dest.entries.forEach { entry ->
+                                        NavigationBarItem(
+                                            selected = dest == entry && sub == null,
+                                            onClick = { openDestination(entry) },
+                                            icon = {
+                                                Icon(entry.icon, contentDescription = entry.label)
+                                            },
+                                            label = { Text(entry.shortLabel) },
+                                            alwaysShowLabel = false,
                                         )
                                     }
                                 }
-                            },
-                            navigationIcon = {
-                                if (screen != "root") {
-                                    IconButton(onClick = { screen = "root" }) {
-                                        Icon(Icons.Rounded.ArrowBack, contentDescription = "Back")
-                                    }
-                                }
-                            },
-                            actions = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            }
+                        },
+                    ) { padding ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(padding),
+                        ) {
+                            if (wide) {
+                                NavigationRail(
+                                    containerColor = MaterialTheme.colorScheme.background,
+                                    header = {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.primary
+                                                .copy(alpha = 0.14f),
+                                        ) {
+                                            Text(
+                                                "RB",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(9.dp),
+                                            )
+                                        }
+                                    },
                                 ) {
-                                    StatusDot(
-                                        color = if (adbState is AdbState.Connected) OkGreen else
-                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                                    )
-                                    Spacer(Modifier.width(2.dp))
-                                    Text(
-                                        text = if (adbState is AdbState.Connected) "ADB" else "offline",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(end = 4.dp),
-                                    )
+                                    Spacer(Modifier.weight(0.3f))
+                                    Dest.entries.forEach { entry ->
+                                        NavigationRailItem(
+                                            selected = dest == entry && sub == null,
+                                            onClick = { openDestination(entry) },
+                                            icon = {
+                                                Icon(entry.icon, contentDescription = entry.label)
+                                            },
+                                            label = { Text(entry.shortLabel) },
+                                            alwaysShowLabel = false,
+                                        )
+                                    }
+                                    Spacer(Modifier.weight(1f))
                                 }
-                                if (screen == "root") {
-                                    IconButton(onClick = { screen = "apps" }) {
-                                        Icon(Icons.Rounded.Apps, contentDescription = "Root apps")
+                            }
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                val currentSub = sub
+                                if (currentSub != null) {
+                                    when (currentSub) {
+                                        Sub.ROOT_FLOW -> RootScreen(
+                                            app = app,
+                                            settings = settings,
+                                            adbState = adbState,
+                                            rootState = rootState,
+                                            snackbarHostState = snackbarHostState,
+                                            updateState = updateState,
+                                            onCheckUpdate = { app.updater.check() },
+                                            onDownloadUpdate = { app.updater.download() },
+                                            onInstallUpdate = installUpdate,
+                                            onOpenApps = { sub = Sub.ROOT_APPS },
+                                        )
+                                        Sub.ROOT_APPS -> AppsScreen(
+                                            app = app,
+                                            snackbarHostState = snackbarHostState,
+                                        )
+                                        Sub.CPU -> CpuScreen(
+                                            app = app,
+                                            rootAvailable = rootAvailable,
+                                            snackbarHostState = snackbarHostState,
+                                        )
                                     }
-                                    IconButton(onClick = { screen = "settings" }) {
-                                        Icon(Icons.Rounded.Settings, contentDescription = "Settings")
+                                } else {
+                                    when (dest) {
+                                        Dest.HOME -> HomeScreen(
+                                            app = app,
+                                            settings = settings,
+                                            adbState = adbState,
+                                            rootState = rootState,
+                                            updateState = updateState,
+                                            onNavigate = openDestination,
+                                            onCheckUpdate = { app.updater.check() },
+                                            onDownloadUpdate = { app.updater.download() },
+                                            onInstallUpdate = installUpdate,
+                                            onOpenReleases = { app.updater.openReleases() },
+                                        )
+                                        Dest.MODS -> ModsScreen(
+                                            app = app,
+                                            snackbarHostState = snackbarHostState,
+                                        )
+                                        Dest.ROOT -> RootHubScreen(
+                                            app = app,
+                                            settings = settings,
+                                            adbState = adbState,
+                                            rootState = rootState,
+                                            onUpdate = { transform -> app.settings.update(transform) },
+                                            onOpenRootFlow = { sub = Sub.ROOT_FLOW },
+                                            onOpenCpu = { sub = Sub.CPU },
+                                            onOpenApps = { sub = Sub.ROOT_APPS },
+                                            onExportReport = exportReport,
+                                        )
+                                        Dest.TOOLS -> ToolsScreen(
+                                            app = app,
+                                            settings = settings,
+                                            adbState = adbState,
+                                            rootStateRooted = rootAvailable,
+                                            updateState = updateState,
+                                            onCheckUpdate = { app.updater.check() },
+                                            onDownloadUpdate = { app.updater.download() },
+                                            onInstallUpdate = installUpdate,
+                                            onOpenReleases = { app.updater.openReleases() },
+                                            snackbarHostState = snackbarHostState,
+                                        )
+                                        Dest.AI -> AiScreen(
+                                            app = app,
+                                            settings = settings,
+                                            onUpdate = { transform -> app.settings.update(transform) },
+                                            snackbarHostState = snackbarHostState,
+                                        )
+                                        Dest.DEV -> DeveloperScreen(
+                                            app = app,
+                                            snackbarHostState = snackbarHostState,
+                                        )
+                                        Dest.SETTINGS -> SettingsScreen(
+                                            settings = settings,
+                                            onUpdate = { transform -> app.settings.update(transform) },
+                                            onOpenWirelessSettings = { openWirelessSettings(context) },
+                                            onForgetKey = {
+                                                scope.launch {
+                                                    app.adb.forgetIdentity()
+                                                    snackbarHostState.showSnackbar("ADB key forgotten")
+                                                }
+                                            },
+                                            updateState = updateState,
+                                            currentVersion = app.updater.currentVersion(),
+                                            onCheckUpdate = { app.updater.check() },
+                                            onDownloadUpdate = { app.updater.download() },
+                                            onInstallUpdate = installUpdate,
+                                            onOpenReleases = { app.updater.openReleases() },
+                                        )
                                     }
                                 }
-                            },
-                            colors = TopAppBarDefaults.topAppBarColors(
-                                containerColor = MaterialTheme.colorScheme.background,
-                                titleContentColor = MaterialTheme.colorScheme.onBackground,
-                            ),
-                        )
-                    },
-                ) { padding ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(padding),
-                    ) {
-                        when (screen) {
-                            "settings" -> SettingsScreen(
-                                settings = settings,
-                                onUpdate = { transform -> app.settings.update(transform) },
-                                onOpenWirelessSettings = { openWirelessSettings(context) },
-                                onForgetKey = {
-                                    scope.launch {
-                                        app.adb.forgetIdentity()
-                                        snackbarHostState.showSnackbar("ADB key forgotten")
-                                    }
-                                },
-                                updateState = updateState,
-                                currentVersion = app.updater.currentVersion(),
-                                onCheckUpdate = { app.updater.check() },
-                                onDownloadUpdate = { app.updater.download() },
-                                onInstallUpdate = {
-                                    if (app.updater.install() ==
-                                        com.rootbeergroup.rootbeer.update.Updater.InstallResult.NEEDS_PERMISSION
-                                    ) {
-                                        scope.launch {
-                                            snackbarHostState.showSnackbar(
-                                                "Allow Rootbeer to install apps, then tap Install again"
-                                            )
-                                        }
-                                    }
-                                },
-                                onOpenReleases = { app.updater.openReleases() },
-                            )
-                            "apps" -> AppsScreen(
-                                app = app,
-                                snackbarHostState = snackbarHostState,
-                            )
-                            else -> RootScreen(
-                                app = app,
-                                settings = settings,
-                                adbState = adbState,
-                                rootState = rootState,
-                                snackbarHostState = snackbarHostState,
-                                updateState = updateState,
-                                onCheckUpdate = { app.updater.check() },
-                                onDownloadUpdate = { app.updater.download() },
-                                onInstallUpdate = {
-                                    if (app.updater.install() ==
-                                        com.rootbeergroup.rootbeer.update.Updater.InstallResult.NEEDS_PERMISSION
-                                    ) {
-                                        scope.launch {
-                                            snackbarHostState.showSnackbar(
-                                                "Allow Rootbeer to install apps, then tap Install again"
-                                            )
-                                        }
-                                    }
-                                },
-                                onOpenApps = { screen = "apps" },
-                            )
+                            }
                         }
                     }
                 }

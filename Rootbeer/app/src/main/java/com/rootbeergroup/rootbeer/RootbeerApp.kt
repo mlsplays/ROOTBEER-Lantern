@@ -2,9 +2,20 @@ package com.rootbeergroup.rootbeer
 
 import android.app.Application
 import com.rootbeergroup.rootbeer.adb.AdbController
+import com.rootbeergroup.rootbeer.ai.AiConversationStore
+import com.rootbeergroup.rootbeer.ai.AiKeyStore
+import com.rootbeergroup.rootbeer.core.ActivityLog
+import com.rootbeergroup.rootbeer.core.RootOps
+import com.rootbeergroup.rootbeer.core.RootStatus
+import com.rootbeergroup.rootbeer.cpu.CpuManager
 import com.rootbeergroup.rootbeer.data.SettingsStore
+import com.rootbeergroup.rootbeer.frida.FridaManager
+import com.rootbeergroup.rootbeer.mods.ModManager
 import com.rootbeergroup.rootbeer.root.RootSession
 import com.rootbeergroup.rootbeer.update.Updater
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 class RootbeerApp : Application() {
     lateinit var settings: SettingsStore
@@ -19,11 +30,46 @@ class RootbeerApp : Application() {
     lateinit var updater: Updater
         private set
 
+    lateinit var activity: ActivityLog
+        private set
+
+    lateinit var cpu: CpuManager
+        private set
+
+    lateinit var mods: ModManager
+        private set
+
+    lateinit var aiKeys: AiKeyStore
+        private set
+
+    lateinit var conversations: AiConversationStore
+        private set
+
+    lateinit var frida: FridaManager
+        private set
+
+    // One cached root probe for every screen that needs a capability answer.
+    // Screens that show diagnostics still re-probe through DeviceInfo/RootOps.
+    private val _rootStatus = MutableStateFlow<RootStatus?>(null)
+    val rootStatus: StateFlow<RootStatus?> = _rootStatus.asStateFlow()
+
+    suspend fun probeRoot(): RootStatus {
+        val status = RootOps.detect()
+        _rootStatus.value = status
+        return status
+    }
+
     override fun onCreate() {
         super.onCreate()
         settings = SettingsStore(this)
         adb = AdbController(this, settings)
         rootSession = RootSession(this, adb, settings)
-        updater = Updater(this)
+        activity = ActivityLog(this)
+        updater = Updater(this, activity)
+        cpu = CpuManager(this, activity)
+        mods = ModManager(this, activity)
+        aiKeys = AiKeyStore(this)
+        conversations = AiConversationStore(this)
+        frida = FridaManager(this, adb, activity)
     }
 }

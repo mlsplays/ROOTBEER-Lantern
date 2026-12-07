@@ -24,8 +24,8 @@ android {
         applicationId = "com.rootbeergroup.rootbeer"
         minSdk = 30
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.11"
+        versionCode = 12
+        versionName = "1.20"
     }
 
     signingConfigs {
@@ -87,4 +87,6 @@ dependencies {
     implementation("org.conscrypt:conscrypt-android:2.10.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+
+    testImplementation("junit:junit:4.13.2")
 }
