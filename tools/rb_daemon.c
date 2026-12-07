@@ -30,9 +30,13 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#define DEFAULT_SOCK "/data/local/tmp/rootbeer_daemon.sock"
-#define DEFAULT_PID  "/data/local/tmp/rootbeer_daemon.pid"
-#define MAX_CMD      (1024u * 1024u)
+#define DEFAULT_SOCK  "/data/local/tmp/rootbeer_daemon.sock"
+#define ALT_SOCK      "/data/local/tmp/rb/rootbeer_daemon.sock"
+#define FALLBACK_SOCK "/dev/rootbeer_daemon.sock"
+#define DEFAULT_PID   "/data/local/tmp/rootbeer_daemon.pid"
+#define ALT_PID       "/data/local/tmp/rb/rootbeer_daemon.pid"
+#define FALLBACK_PID  "/dev/rootbeer_daemon.pid"
+#define MAX_CMD       (1024u * 1024u)
 
 static int read_full(int fd, void *buf, size_t n)
 {
@@ -168,30 +172,100 @@ static int already_running(const char *path)
     return 0;
 }
 
-int main(int argc, char **argv)
+static int bind_listen(const char *path)
 {
-    const char *path = DEFAULT_SOCK;
-    int foreground = 0;
     int lfd;
     struct sockaddr_un addr;
+
+    lfd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (lfd < 0)
+        return -1;
+    unlink(path);
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
+    if (bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        int saved = errno;
+
+        close(lfd);
+        errno = saved;
+        return -1;
+    }
+    /* World-connectable on purpose: SO_PEERCRED is the access control and we
+     * may not have CAP_CHOWN/CAP_FOWNER to chgrp the socket. */
+    chmod(path, 0666);
+    if (listen(lfd, 16) != 0) {
+        int saved = errno;
+
+        close(lfd);
+        unlink(path);
+        errno = saved;
+        return -1;
+    }
+    return lfd;
+}
+
+int main(int argc, char **argv)
+{
+    const char *explicit_path = NULL;
+    const char *env_path;
+    const char *candidates[5];
+    const char *chosen = NULL;
+    const char *pid_path;
+    int candidate_count = 0;
+    int foreground = 0;
+    int lfd = -1;
+    int i;
     FILE *pf;
 
     if (argc > 1 && strcmp(argv[1], "--foreground") == 0) {
         foreground = 1;
         if (argc > 2)
-            path = argv[2];
+            explicit_path = argv[2];
     } else if (argc > 1) {
-        path = argv[1];
+        explicit_path = argv[1];
     }
 
-    if (already_running(path))
-        return 0;
+    /* Try an explicit path/env override first, then the normal shell-writable
+     * location, then /dev. The /dev fallback matters on headsets where the
+     * exploit root has no CAP_DAC_OVERRIDE and /data/local/tmp is still 0771,
+     * so the daemon cannot create its socket there. /dev is root-owned 0755,
+     * so uid 0 can always create a path even without DAC override. */
+    if (explicit_path) {
+        candidates[candidate_count++] = explicit_path;
+    } else {
+        env_path = getenv("RB_SOCK");
+        if (env_path && *env_path)
+            candidates[candidate_count++] = env_path;
+        candidates[candidate_count++] = DEFAULT_SOCK;
+        candidates[candidate_count++] = ALT_SOCK;
+        candidates[candidate_count++] = FALLBACK_SOCK;
+    }
+
+    for (i = 0; i < candidate_count; i++) {
+        if (already_running(candidates[i]))
+            return 0;
+    }
+
+    for (i = 0; i < candidate_count; i++) {
+        lfd = bind_listen(candidates[i]);
+        if (lfd >= 0) {
+            chosen = candidates[i];
+            break;
+        }
+        fprintf(stderr, "rb_daemon: cannot bind %s: %s\n",
+                candidates[i], strerror(errno));
+    }
+    if (lfd < 0)
+        return 1;
 
     if (!foreground) {
         pid_t p = fork();
 
-        if (p < 0)
+        if (p < 0) {
+            close(lfd);
             return 1;
+        }
         if (p > 0)
             return 0;           /* first parent: let session.sh continue */
         setsid();
@@ -218,24 +292,13 @@ int main(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN);
     signal(SIGCHLD, SIG_IGN);   /* auto-reap per-connection handlers */
 
-    lfd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (lfd < 0)
-        return 1;
-    unlink(path);
-    memset(&addr, 0, sizeof(addr));
-    addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
-    if (bind(lfd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-        close(lfd);
-        return 1;
-    }
-    chmod(path, 0666);
-    if (listen(lfd, 16) != 0) {
-        close(lfd);
-        return 1;
-    }
-
-    pf = fopen(DEFAULT_PID, "w");
+    if (strcmp(chosen, FALLBACK_SOCK) == 0)
+        pid_path = FALLBACK_PID;
+    else if (strcmp(chosen, ALT_SOCK) == 0)
+        pid_path = ALT_PID;
+    else
+        pid_path = DEFAULT_PID;
+    pf = fopen(pid_path, "w");
     if (pf) {
         fprintf(pf, "%d\n", (int)getpid());
         fclose(pf);

@@ -19,8 +19,10 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-#define DEFAULT_SOCK "/data/local/tmp/rootbeer_daemon.sock"
-#define MAX_RESP     (16u * 1024u * 1024u)
+#define DEFAULT_SOCK  "/data/local/tmp/rootbeer_daemon.sock"
+#define ALT_SOCK      "/data/local/tmp/rb/rootbeer_daemon.sock"
+#define FALLBACK_SOCK "/dev/rootbeer_daemon.sock"
+#define MAX_RESP      (16u * 1024u * 1024u)
 
 static int write_full(int fd, const void *buf, size_t n)
 {
@@ -42,11 +44,13 @@ static int write_full(int fd, const void *buf, size_t n)
 
 int main(int argc, char **argv)
 {
-    const char *path = DEFAULT_SOCK;
+    const char *env_path;
+    const char *candidates[5];
+    int candidate_count = 0;
     const char *single = NULL;
     char *cmd = NULL;
     size_t clen = 0;
-    int fd, i;
+    int fd = -1, i;
     struct sockaddr_un a;
     uint32_t n;
     char *buf;
@@ -86,17 +90,29 @@ int main(int argc, char **argv)
     if (clen == 0 || clen > (1024u * 1024u))
         return 255;
 
-    fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    env_path = getenv("RB_SOCK");
+    if (env_path && *env_path)
+        candidates[candidate_count++] = env_path;
+    candidates[candidate_count++] = DEFAULT_SOCK;
+    candidates[candidate_count++] = ALT_SOCK;
+    candidates[candidate_count++] = FALLBACK_SOCK;
+
+    for (i = 0; i < candidate_count; i++) {
+        fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (fd < 0)
+            continue;
+        memset(&a, 0, sizeof(a));
+        a.sun_family = AF_UNIX;
+        strncpy(a.sun_path, candidates[i], sizeof(a.sun_path) - 1);
+        if (connect(fd, (struct sockaddr *)&a, sizeof(a)) == 0)
+            break;
+        fprintf(stderr, "rb_su: cannot connect to %s: %s\n",
+                candidates[i], strerror(errno));
+        close(fd);
+        fd = -1;
+    }
     if (fd < 0)
         return 255;
-    memset(&a, 0, sizeof(a));
-    a.sun_family = AF_UNIX;
-    strncpy(a.sun_path, path, sizeof(a.sun_path) - 1);
-    if (connect(fd, (struct sockaddr *)&a, sizeof(a)) != 0) {
-        fprintf(stderr, "rb_su: cannot connect to %s: %s\n", path, strerror(errno));
-        close(fd);
-        return 255;
-    }
 
     n = htonl((uint32_t)clen);
     if (write_full(fd, &n, sizeof(n)) != 0 ||

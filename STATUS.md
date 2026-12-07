@@ -1,6 +1,6 @@
 # STATUS — CVE-2026-98260 on Quest 3
 
-Last verified: 2026-12-05 on device `REDACTED`.
+Last verified: 2026-12-06 on device `REDACTED`.
 
 ## Result
 
@@ -364,3 +364,94 @@ partition.
   `dist/Rootbeer-1.0-release.apk`
   SHA-256 `AD1F349117D38EA05E33AB181FD5E4A96B3E2FECB8572FD4703239842660EE80`
   certificate SHA-256 `91a32341965a65ddf08b11250cc9457c1896a2d950b26c89c383bd4b0c78e00d`.
+
+## 2026-12-06 V1.1 — timer push, daemon fallback, in-app OTA
+
+### `timer` push failure was ETXTBSY, not the network
+
+- **Symptom**: the log stops at `Push timer (4.7 MB) [10/10]`, then the session
+  fails. Earlier payload files (2 MB each) push fine; `timer` is the largest and
+  the only file that is *executed*.
+- **Root cause**: the push wrote straight to the final path
+  (`head -c <size> > /data/local/tmp/timer`). A `timer` from a previous run is
+  deliberately left parked (holding a failed-plant zombie), so the path is a
+  running executable. Opening it for write returns `ETXTBSY`
+  (`sh: can't create ...: Text file busy`). The old retry deleted the path with
+  `rm -f`, but the first attempt still stalled on the streamed 4.7 MB write, so
+  the retry budget could be consumed before a clean second push.
+- **Fix**: `AdbController.push()` now streams to `<path>.part`, verifies the
+  byte count, then `mv -f`s it over the target. `rename(2)` replaces the
+  directory entry atomically; a parked process keeps its old inode and is never
+  killed or corrupted. Retries increased to 3 with a short backoff, and the
+  final error now names the resulting size/rename failure.
+- Verified on device: direct overwrite of a running binary gives
+  `Text file busy`; the temp+rename path yields the correct final size and the
+  running process still answers on its socket afterwards.
+
+### Fallback daemon now works without `CAP_DAC_OVERRIDE`
+
+- **Symptom**: Quest 3S reports `magiskd='none'`, SELinux enforcing,
+  `/system/bin/su` missing, and "the fallback daemon did not answer".
+- **Root cause**: the uid-0 child has `CAP_SETUID`/`CAP_SETGID`/`CAP_FOWNER`
+  but no `CAP_DAC_OVERRIDE` and no `CAP_CHOWN`. `/data/local/tmp` is
+  `0771 shell:shell`, so uid 0 falls into the "other" class and cannot create
+  the socket there unless the app widened the directory first. If widening is
+  refused, the daemon had nowhere to bind.
+- **Fix**: the app pre-creates `/data/local/tmp/rb` as a `0777` directory before
+  launching (a uid-0 process can write there through the "other" bit with no
+  capability at all). `rb_daemon` and `rb_su` now walk
+  `$RB_SOCK`, `/data/local/tmp/rootbeer_daemon.sock`,
+  `/data/local/tmp/rb/rootbeer_daemon.sock`, then
+  `/dev/rootbeer_daemon.sock`; `session.sh` picks a writable directory in the
+  same order and logs `daemon_sock=`, the daemon's bind errors, `ls` of the
+  binary/socket paths, and `pidof rb_daemon` when the poll fails.
+- Verified on device: with `/data/local/tmp` forced to `0555`, the daemon binds
+  `rb/rootbeer_daemon.sock`, `rb_su` discovers it and returns the command
+  output; with the normal mode it binds the default socket. Both paths return
+  rc 0.
+- `session.sh` now starts the daemon unconditionally as a **hot spare**, even
+  when Magisk's su answers. `FALLBACK` stays `magisk` (so policy seeding and LED
+  fixes still run), but if magiskd dies after the session the app still finds
+  the uid-0 backend through `rb_su`. Verified on device: the spare starts,
+  binds its socket, and coexists with a working Magisk `su -c id -u` → 0.
+- `rb_daemon`/`rb_su` rebuilt with NDK r28 for arm64/API 34 and re-pushed as
+  payload assets.
+
+### In-app OTA updater (V1.1)
+
+- New `update/Updater.kt`: reads
+  `https://api.github.com/repos/mlsplays/ROOTBEER-Lantern/releases/latest`,
+  compares the release tag/name to `versionName` numerically (so `1.10` >
+  `1.9`), downloads the `.apk` asset to `cache/updates/`, checks the package
+  name, and hands it to Android's installer through a `FileProvider`.
+- Runs automatically on every app open and from **Settings → Updates → Check
+  for updates**. The root screen shows an update card only when a download or
+  install is actionable. Download progress, retry, and the GitHub release page
+  are all in-app.
+- `REQUEST_INSTALL_PACKAGES` is declared; when Android has not granted
+  "install unknown apps", the app opens that settings page and the user retries
+  Install. The platform still enforces the release signing key, so an APK
+  signed by a different key cannot replace the app.
+- Manifest provider authority: `com.rootbeergroup.rootbeer.updates`
+  (`@xml/file_paths`, `cache/updates/`).
+- `versionCode 2`, `versionName "1.1"`; the root log and About card read the
+  version from the package manager.
+- Verified on device: the debug build launches and logs
+  `RootbeerUpdate: latest=1.0.0 current=1.1 apk=true`, i.e. the app is
+  correctly considered up to date against the current 1.0.0 release.
+- Note: OTA only works between builds signed with the release key. The test
+  headset currently has a debug-signed install, so `adb install -r` of the
+  release correctly fails with `INSTALL_FAILED_UPDATE_INCOMPATIBLE`; uninstall
+  the debug build once before sideloading the release.
+
+### V1.1 artifact
+
+- `dist/Rootbeer-1.1-release.apk` (signed, not debuggable, 10 payload assets,
+  `versionCode 2`, `versionName 1.1`)
+- SHA-256 `AF298AFDEE7E724F35579DDD969469B3E93DF27BBC4E452D3D7D993234B5F3AC`
+- certificate SHA-256 `91a32341965a65ddf08b11250cc9457c1896a2d950b26c89c383bd4b0c78e00d`
+- Payload asset hashes: `rb_daemon 4D9E3F7D8ACAC53D…`,
+  `rb_su CB609C7E040A10CD…` (SHA-256 prefixes).
+- Publish this artifact as the GitHub release tagged `1.1` with
+  `Rootbeer-1.1-release.apk` attached. Older installs then see the release on
+  next app open and can download/install it in-app.
