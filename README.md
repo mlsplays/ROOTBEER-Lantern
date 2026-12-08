@@ -9,8 +9,11 @@ Quest 3 / Quest 3S exploit based on **CVE-2026-98260**. Developed by the Rootbee
 
 ## Compatibility
 
-**This exploit was recently patched!**
-Patched build: **53145330034700520** - Built December 3rd send out on December 7th
+**This exploit was recently patched!\n**
+Patched builds:
+**53145330034700520** - Quest 3
+**4183210022500610** - Quest 3s
+Both were built December 3rd send out on December 7th.
 
 Each payload is calibrated per device and per kernel image. The gate compares
 `ro.product.device` and `uname -r` against **two symbol-verified kernel
