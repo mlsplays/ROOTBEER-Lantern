@@ -39,8 +39,8 @@ android {
         applicationId = "com.rootbeergroup.rootbeer"
         minSdk = 30
         targetSdk = 34
-        versionCode = 20
-        versionName = "1.28"
+        versionCode = 21
+        versionName = "1.29"
         buildConfigField("String", "OPENROUTER_API_KEY", "\"$openRouterKeyLiteral\"")
     }
 

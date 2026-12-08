@@ -1,5 +1,6 @@
 package com.rootbeergroup.rootbeer.core
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
@@ -36,7 +37,8 @@ object DiagnosticReport {
     ): File? = withContext(Dispatchers.IO) {
         runCatching {
             val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-            val dir = File(context.getExternalFilesDir(null), "diagnostics").apply { mkdirs() }
+            val base = context.getExternalFilesDir(null) ?: context.filesDir
+            val dir = File(base, "diagnostics").apply { mkdirs() }
             val file = File(dir, "rootbeer-report-$stamp.txt")
             val root = device?.root
             file.writeText(
@@ -128,9 +130,12 @@ object DiagnosticReport {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_STREAM, uri)
                 putExtra(Intent.EXTRA_SUBJECT, "ROOTBEER diagnostic report")
+                clipData = ClipData.newRawUri("ROOTBEER diagnostic report", uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            context.startActivity(Intent.createChooser(intent, "Share diagnostic report"))
+            val chooser = Intent.createChooser(intent, "Share diagnostic report")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            context.startActivity(chooser)
         }
     }
 }

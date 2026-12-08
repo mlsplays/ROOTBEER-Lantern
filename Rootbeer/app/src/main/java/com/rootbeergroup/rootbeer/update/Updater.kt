@@ -115,6 +115,7 @@ class Updater(private val context: Context, private val log: ActivityLog? = null
     fun download() {
         val available = _state.value as? State.Available ?: return
         if (!busy.compareAndSet(false, true)) return
+        _state.value = State.Downloading(available.version, 0L, available.size)
         scope.launch {
             try {
                 val dir = File(context.cacheDir, "updates")
@@ -127,7 +128,10 @@ class Updater(private val context: Context, private val log: ActivityLog? = null
                 val apk = File(dir, "Rootbeer-${safeName(available.version)}.apk")
                 val conn = open(available.url)
                 try {
-                    val total = conn.contentLengthLong
+                    if (conn.responseCode !in 200..299) {
+                        throw IOException("Download failed with HTTP ${conn.responseCode}")
+                    }
+                    val total = conn.contentLengthLong.takeIf { it > 0 } ?: available.size
                     var copied = 0L
                     var lastReport = 0L
                     _state.value = State.Downloading(available.version, 0L, total)
@@ -176,6 +180,10 @@ class Updater(private val context: Context, private val log: ActivityLog? = null
      */
     fun install(): InstallResult {
         val ready = _state.value as? State.Ready ?: return InstallResult.NOT_READY
+        if (!ready.apk.isFile) {
+            _state.value = State.Error("The downloaded APK was cleared from cache. Check for updates again.")
+            return InstallResult.FAILED
+        }
         if (!context.packageManager.canRequestPackageInstalls()) {
             val intent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,

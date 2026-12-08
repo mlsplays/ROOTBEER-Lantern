@@ -124,8 +124,9 @@ object RootOps {
         if (adb != null && daemonProbe(adb) == "0") {
             val daemon = runCatching {
                 adb.shell(
-                    "timeout ${(timeoutMs / 1000L).coerceAtLeast(1)} " +
-                        "$DAEMON -c '$escaped' 2>&1"
+                    "timeout -k 2 ${(timeoutMs / 1000L).coerceAtLeast(1)} " +
+                        "$DAEMON -c '$escaped' 2>&1",
+                    timeoutMs = timeoutMs + 5_000L,
                 )
             }.getOrNull() ?: return@withContext null
             return@withContext LocalShellResult(daemon.output.trim(), daemon.exitCode)
@@ -139,7 +140,7 @@ object RootOps {
     private suspend fun daemonProbe(adb: AdbController?): String {
         if (adb == null) return ""
         return runCatching {
-            adb.shell("timeout 8 $DAEMON -c 'id -u' 2>/dev/null").output.trim()
+            adb.shell("timeout -k 2 8 $DAEMON -c 'id -u' 2>/dev/null").output.trim()
         }.getOrDefault("")
     }
 

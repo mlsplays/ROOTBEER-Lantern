@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -12,13 +13,25 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -29,11 +42,13 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -63,8 +78,10 @@ import com.rootbeergroup.rootbeer.ui.DeveloperScreen
 import com.rootbeergroup.rootbeer.ui.HomeScreen
 import com.rootbeergroup.rootbeer.ui.ModsScreen
 import com.rootbeergroup.rootbeer.ui.OkGreen
+import com.rootbeergroup.rootbeer.ui.PowerControlsScreen
 import com.rootbeergroup.rootbeer.ui.RootHubScreen
 import com.rootbeergroup.rootbeer.ui.RootScreen
+import com.rootbeergroup.rootbeer.ui.RootShellScreen
 import com.rootbeergroup.rootbeer.ui.RootbeerTheme
 import com.rootbeergroup.rootbeer.ui.SettingsScreen
 import com.rootbeergroup.rootbeer.ui.StatusDot
@@ -75,9 +92,11 @@ import kotlinx.coroutines.launch
 
 /** A sub-page opened from Root or Tools; the rail keeps the primary destination. */
 private enum class Sub(val title: String) {
-    ROOT_FLOW("Root flow"),
+    ROOT_FLOW("Lantern Root"),
     ROOT_APPS("Root apps"),
     CPU("CPU governor"),
+    ROOT_SHELL("Root shell"),
+    POWER("Power & Magisk"),
 }
 
 class MainActivity : ComponentActivity() {
@@ -103,6 +122,7 @@ class MainActivity : ComponentActivity() {
                 var dest by rememberSaveable { mutableStateOf(Dest.HOME) }
                 var sub by rememberSaveable { mutableStateOf<Sub?>(null) }
                 var navMenuOpen by remember { mutableStateOf(false) }
+                var quickJumpOpen by remember { mutableStateOf(false) }
                 var pendingApps by remember {
                     mutableStateOf(intent?.getBooleanExtra("apps", false) == true)
                 }
@@ -209,6 +229,10 @@ class MainActivity : ComponentActivity() {
                                         Surface(
                                             shape = CircleShape,
                                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            modifier = Modifier.clickable {
+                                                dest = Dest.ROOT
+                                                sub = Sub.ROOT_FLOW
+                                            },
                                         ) {
                                             Text(
                                                 text = when {
@@ -218,7 +242,7 @@ class MainActivity : ComponentActivity() {
                                                     else -> "LANTERN"
                                                 },
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = if (rootState.rooted) OkGreen
+                                                color = if (rootAvailable) OkGreen
                                                 else MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier.padding(
                                                     horizontal = 8.dp,
@@ -244,6 +268,15 @@ class MainActivity : ComponentActivity() {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier
+                                            .clickable {
+                                                dest = Dest.ROOT
+                                                sub = Sub.ROOT_FLOW
+                                                if (adbState !is AdbState.Connected) {
+                                                    scope.launch { app.adb.connect() }
+                                                }
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 4.dp),
                                     ) {
                                         StatusDot(
                                             color = if (adbState is AdbState.Connected) OkGreen else
@@ -256,7 +289,13 @@ class MainActivity : ComponentActivity() {
                                             else "offline",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(end = 4.dp),
+                                            modifier = Modifier.padding(end = 2.dp),
+                                        )
+                                    }
+                                    IconButton(onClick = { quickJumpOpen = true }) {
+                                        Icon(
+                                            Icons.Rounded.Search,
+                                            contentDescription = "Quick jump",
                                         )
                                     }
                                     if (!wide) {
@@ -385,6 +424,18 @@ class MainActivity : ComponentActivity() {
                                             rootAvailable = rootAvailable,
                                             snackbarHostState = snackbarHostState,
                                         )
+                                        Sub.ROOT_SHELL -> RootShellScreen(
+                                            app = app,
+                                            adbState = adbState,
+                                            rootAvailable = rootAvailable,
+                                            snackbarHostState = snackbarHostState,
+                                        )
+                                        Sub.POWER -> PowerControlsScreen(
+                                            app = app,
+                                            adbState = adbState,
+                                            rootAvailable = rootAvailable,
+                                            snackbarHostState = snackbarHostState,
+                                        )
                                     }
                                 } else {
                                     when (dest) {
@@ -395,6 +446,26 @@ class MainActivity : ComponentActivity() {
                                             rootState = rootState,
                                             updateState = updateState,
                                             onNavigate = openDestination,
+                                            onOpenRootFlow = {
+                                                dest = Dest.ROOT
+                                                sub = Sub.ROOT_FLOW
+                                            },
+                                            onOpenShell = {
+                                                dest = Dest.TOOLS
+                                                sub = Sub.ROOT_SHELL
+                                            },
+                                            onOpenPower = {
+                                                dest = Dest.TOOLS
+                                                sub = Sub.POWER
+                                            },
+                                            onOpenRootApps = {
+                                                dest = Dest.ROOT
+                                                sub = Sub.ROOT_APPS
+                                            },
+                                            onOpenCpu = {
+                                                dest = Dest.ROOT
+                                                sub = Sub.CPU
+                                            },
                                             onCheckUpdate = { app.updater.check() },
                                             onDownloadUpdate = { app.updater.download() },
                                             onInstallUpdate = installUpdate,
@@ -421,6 +492,8 @@ class MainActivity : ComponentActivity() {
                                             adbState = adbState,
                                             rootStateRooted = rootAvailable,
                                             updateState = updateState,
+                                            onOpenShell = { sub = Sub.ROOT_SHELL },
+                                            onOpenPower = { sub = Sub.POWER },
                                             onCheckUpdate = { app.updater.check() },
                                             onDownloadUpdate = { app.updater.download() },
                                             onInstallUpdate = installUpdate,
@@ -551,6 +624,94 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
+                    }
+
+                    if (quickJumpOpen) {
+                        var query by remember { mutableStateOf("") }
+                        val items = remember {
+                            listOf(
+                                Triple("Lantern Root", "Root exploit & wireless ADB", Icons.Rounded.Security) to {
+                                    dest = Dest.ROOT; sub = Sub.ROOT_FLOW
+                                },
+                                Triple("Root Shell", "Run commands as root or ADB shell", Icons.Rounded.Terminal) to {
+                                    dest = Dest.TOOLS; sub = Sub.ROOT_SHELL
+                                },
+                                Triple("Power & Magisk", "Restart Magisk, soft reboot, supervisor", Icons.Rounded.PowerSettingsNew) to {
+                                    dest = Dest.TOOLS; sub = Sub.POWER
+                                },
+                                Triple("Root Apps", "Manage Magisk superuser policies", Icons.Rounded.AdminPanelSettings) to {
+                                    dest = Dest.ROOT; sub = Sub.ROOT_APPS
+                                },
+                                Triple("CPU Governor", "Tune CPU min/max & governor", Icons.Rounded.Speed) to {
+                                    dest = Dest.ROOT; sub = Sub.CPU
+                                },
+                            ) + Dest.entries.map { entry ->
+                                Triple(entry.label, "Open ${entry.label}", entry.icon) to {
+                                    openDestination(entry)
+                                }
+                            }
+                        }
+                        val filtered = if (query.isBlank()) items else items.filter { (meta, _) ->
+                            meta.first.contains(query, ignoreCase = true) ||
+                                meta.second.contains(query, ignoreCase = true)
+                        }
+                        AlertDialog(
+                            onDismissRequest = { quickJumpOpen = false },
+                            title = { Text("Quick jump") },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = query,
+                                        onValueChange = { query = it },
+                                        placeholder = { Text("Filter screens & tools…") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Column(
+                                        modifier = Modifier
+                                            .heightIn(max = 320.dp)
+                                            .verticalScroll(rememberScrollState()),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        filtered.forEach { (meta, action) ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        quickJumpOpen = false
+                                                        action()
+                                                    }
+                                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            ) {
+                                                Icon(
+                                                    meta.third,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        meta.first,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.Medium,
+                                                    )
+                                                    Text(
+                                                        meta.second,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(onClick = { quickJumpOpen = false }) { Text("Close") }
+                            },
+                        )
                     }
                 }
             }

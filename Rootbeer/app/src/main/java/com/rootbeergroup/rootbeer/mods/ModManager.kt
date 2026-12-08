@@ -284,7 +284,10 @@ class ModManager(
             path = file.absolutePath,
             packageName = archive.packageName,
             label = runCatching {
-                pm.getApplicationLabel(archive.applicationInfo!!).toString()
+                val appInfo = archive.applicationInfo!!
+                appInfo.sourceDir = file.absolutePath
+                appInfo.publicSourceDir = file.absolutePath
+                pm.getApplicationLabel(appInfo).toString()
             }.getOrDefault(archive.packageName),
             versionName = archive.versionName.orEmpty(),
             versionCode = archive.longVersionCode,
@@ -314,13 +317,21 @@ class ModManager(
     suspend fun backup(entry: PackageEntry): ModBackup? = withContext(Dispatchers.IO) {
         val target = File(backupRoot, "${entry.packageName}/${entry.versionCode}")
         if (!target.isDirectory && !target.mkdirs()) return@withContext null
-        val sources = listOf(entry.apkPath) + entry.splitApks
+        val sources = (listOf(entry.apkPath) + entry.splitApks).distinct()
         val copied = mutableListOf<File>()
-        sources.distinct().forEach { path ->
+        for (path in sources) {
             val source = File(path)
-            if (!source.isFile) return@forEach
+            if (!source.isFile) {
+                target.deleteRecursively()
+                return@withContext null
+            }
             val dest = File(target, source.name)
-            runCatching { source.copyTo(dest, overwrite = true) }.onSuccess { copied.add(dest) }
+            val ok = runCatching { source.copyTo(dest, overwrite = true) }.isSuccess
+            if (!ok) {
+                target.deleteRecursively()
+                return@withContext null
+            }
+            copied.add(dest)
         }
         if (copied.isEmpty()) return@withContext null
 
@@ -402,6 +413,7 @@ class ModManager(
 
     private fun PackageInfo.toEntry(): PackageEntry? {
         val app = applicationInfo ?: return null
+        val sourceDir = app.sourceDir ?: return null
         return PackageEntry(
             packageName = packageName,
             label = runCatching { pm.getApplicationLabel(app).toString() }
@@ -412,8 +424,8 @@ class ModManager(
             targetSdk = app.targetSdkVersion,
             installTime = firstInstallTime,
             updateTime = lastUpdateTime,
-            apkPath = app.sourceDir,
-            apkBytes = runCatching { File(app.sourceDir).length() }.getOrDefault(0L),
+            apkPath = sourceDir,
+            apkBytes = runCatching { File(sourceDir).length() }.getOrDefault(0L),
             isSystem = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0,
             isEnabled = app.enabled,
             installer = runCatching { pm.getInstallSourceInfo(packageName).installingPackageName }

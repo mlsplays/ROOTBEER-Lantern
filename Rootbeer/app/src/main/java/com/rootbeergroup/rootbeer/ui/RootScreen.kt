@@ -144,7 +144,13 @@ fun RootScreen(
                 showPairDialog = true
             },
             onCancel = { app.rootSession.cancel() },
-            onOpenMagisk = { openMagiskApp(context) },
+            onOpenMagisk = {
+                if (!openMagiskApp(context)) {
+                    scope.launch {
+                        snackbarHostState.showSnackbar("Magisk app is not installed on this headset.")
+                    }
+                }
+            },
         )
 
         if (updateState.shouldShowOnRoot()) {
@@ -272,7 +278,13 @@ fun RootScreen(
             key = pairDialogKey,
             onDismiss = { showPairDialog = false },
             onPair = { code, port -> app.adb.pairWithCode(code, port) },
-            snackbarHostState = snackbarHostState,
+            onConnected = { connectedState ->
+                showPairDialog = false
+                scope.launch {
+                    app.rootSession.checkRootStatus()
+                    snackbarHostState.showSnackbar("Paired · ADB connected via ${connectedState.via}")
+                }
+            },
         )
     }
 }
@@ -438,6 +450,7 @@ private fun RootCard(
                         }
                         OutlinedButton(
                             onClick = onRoot,
+                            enabled = connected,
                             modifier = Modifier.height(42.dp),
                             shape = CircleShape,
                         ) {
@@ -510,43 +523,57 @@ private fun RootCard(
                 }
             }
 
-            if (!connected && !rooting) {
-                Text(
-                    text = "Pair Wireless Debugging to enable root",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-                TextButton(onClick = onPair) {
-                    Icon(
-                        imageVector = Icons.Rounded.Wifi,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
+            when {
+                adbState is AdbState.Connecting -> {
+                    Text(
+                        text = "Looking for adbd — approve any prompt in the headset…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = WarnAmber,
+                        textAlign = TextAlign.Center,
                     )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Pair wireless ADB")
                 }
-            } else if (adbState is AdbState.Connecting) {
-                Text(
-                    text = "Looking for adbd — approve any prompt in the headset…",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = WarnAmber,
-                    textAlign = TextAlign.Center,
-                )
-            } else if (adbState is AdbState.Unauthorized) {
-                Text(
-                    text = "Waiting for authorization — accept the prompt, then reconnect.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = WarnAmber,
-                    textAlign = TextAlign.Center,
-                )
-            } else if (adbState is AdbState.NeedsPairing) {
-                Text(
-                    text = "This app must be paired with Wireless debugging.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = WarnAmber,
-                    textAlign = TextAlign.Center,
-                )
+                adbState is AdbState.Unauthorized -> {
+                    Text(
+                        text = "Waiting for authorization — accept the prompt, then reconnect.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = WarnAmber,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                adbState is AdbState.NeedsPairing && !rooting -> {
+                    Text(
+                        text = "This app must be paired with Wireless debugging.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = WarnAmber,
+                        textAlign = TextAlign.Center,
+                    )
+                    TextButton(onClick = onPair) {
+                        Icon(
+                            imageVector = Icons.Rounded.Wifi,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Pair wireless ADB")
+                    }
+                }
+                !connected && !rooting -> {
+                    Text(
+                        text = "Pair Wireless Debugging to enable root",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    TextButton(onClick = onPair) {
+                        Icon(
+                            imageVector = Icons.Rounded.Wifi,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Pair wireless ADB")
+                    }
+                }
             }
         }
     }
@@ -661,7 +688,7 @@ private fun PairDialog(
     key: Int,
     onDismiss: () -> Unit,
     onPair: suspend (code: String, pairingPort: Int?) -> AdbState,
-    snackbarHostState: SnackbarHostState,
+    onConnected: (AdbState.Connected) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var code by remember(key) { mutableStateOf("") }
@@ -720,17 +747,26 @@ private fun PairDialog(
             TextButton(
                 enabled = code.length >= 6 && !busy,
                 onClick = {
+                    val parsedPort = if (portText.isBlank()) {
+                        null
+                    } else {
+                        val p = portText.toIntOrNull()
+                        if (p == null || p !in 1..65535) {
+                            error = "Port must be between 1 and 65535."
+                            return@TextButton
+                        }
+                        p
+                    }
                     busy = true
                     error = null
                     scope.launch {
-                        when (val result = onPair(code, portText.toIntOrNull())) {
+                        when (val result = onPair(code, parsedPort)) {
                             is AdbState.Error -> error = result.message
                             AdbState.NeedsPairing, AdbState.Unauthorized ->
                                 error = "The headset did not accept the code. Check that the pairing dialog is still open."
                             is AdbState.Connected -> {
                                 busy = false
-                                onDismiss()
-                                snackbarHostState.showSnackbar("Paired · ADB connected via ${result.via}")
+                                onConnected(result)
                             }
                             else -> error =
                                 "Pairing finished, but ADB is not connected yet. Tap Connect."

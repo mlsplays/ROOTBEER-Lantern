@@ -148,7 +148,8 @@ class FridaManager(
         }
 
         val version = if (binary != null) {
-            adb.shell("$binary --version 2>&1").output.lines().firstOrNull()?.trim().orEmpty()
+            val quoted = "'" + binary.replace("'", "'\\''") + "'"
+            adb.shell("$quoted --version 2>&1").output.lines().firstOrNull()?.trim().orEmpty()
         } else {
             ""
         }
@@ -197,9 +198,16 @@ class FridaManager(
 
     /** SHA-256 of the exact bytes that will be pushed. */
     fun digestOf(file: File): String = runCatching {
-        MessageDigest.getInstance("SHA-256")
-            .digest(file.readBytes())
-            .joinToString("") { "%02x".format(it) }
+        val md = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                md.update(buffer, 0, read)
+            }
+        }
+        md.digest().joinToString("") { "%02x".format(it) }
     }.getOrDefault("")
 
     /**
@@ -255,11 +263,20 @@ class FridaManager(
                 )
             )
         }
-        adb.shell("chmod 755 $remote")
-        val remoteDigest = adb.shell("sha256sum $remote 2>/dev/null | awk '{print \$1}'")
-            .output.trim()
+        val verify = runCatching {
+            adb.shell("chmod 755 $remote")
+            adb.shell("sha256sum $remote 2>/dev/null | awk '{print \$1}'").output.trim()
+        }
+        if (verify.isFailure) {
+            return@withContext Result.failure(
+                IllegalStateException(
+                    "ADB command failed after push: ${verify.exceptionOrNull()?.message ?: "unknown error"}"
+                )
+            )
+        }
+        val remoteDigest = verify.getOrDefault("")
         if (remoteDigest.isNotBlank() && !remoteDigest.equals(digest, ignoreCase = true)) {
-            adb.shell("rm -f $remote")
+            runCatching { adb.shell("rm -f $remote") }
             log.record("FRIDA", "Discarded a corrupted push", "device digest $remoteDigest", ok = false)
             return@withContext Result.failure(
                 IllegalStateException("The copy on the device does not match the local file.")
@@ -270,7 +287,7 @@ class FridaManager(
             "Installed frida-server",
             "$remote · ${arch.label} · sha256 ${digest.take(16)}…",
         )
-        Result.success("$remote ($arch.label) sha256 ${digest.take(16)}…")
+        Result.success("$remote (${arch.label}) sha256 ${digest.take(16)}…")
     }
 
     /**
@@ -279,10 +296,18 @@ class FridaManager(
      * through it keeps CAP_SYS_PTRACE, otherwise Magisk's su is tried.
      */
     suspend fun start(): FridaLaunch = withContext(Dispatchers.IO) {
+        runCatching { startInternal() }.getOrElse { err ->
+            val msg = err.message ?: err.javaClass.simpleName
+            log.record("FRIDA", "Could not start frida-server", msg, ok = false)
+            FridaLaunch(ok = false, detail = "Could not start frida-server: $msg")
+        }
+    }
+
+    private suspend fun startInternal(): FridaLaunch {
         val binary = "/data/local/tmp/$remoteName"
         val present = adb.shell("test -x $binary && echo yes").output.trim() == "yes"
         if (!present) {
-            return@withContext FridaLaunch(
+            return FridaLaunch(
                 ok = false,
                 detail = "Install a frida-server binary first.",
             )
@@ -290,7 +315,7 @@ class FridaManager(
         val backend = bestBackend()
         if (backend == null) {
             log.record("FRIDA", "Could not start frida-server", "no root backend", ok = false)
-            return@withContext FridaLaunch(
+            return FridaLaunch(
                 ok = false,
                 detail = "Neither Magisk su nor the Rootbeer daemon answers. Root the " +
                     "headset first; a server started as the adb shell cannot attach to apps.",
@@ -298,7 +323,7 @@ class FridaManager(
         }
         val script = stageScript(START_SCRIPT, shell(buildStartScript()))
         val out = adb.shell(
-            "timeout 25 ${backend.command} 'sh $script ${backend.name}' 2>&1"
+            "timeout -k 2 25 ${backend.command} 'sh $script ${backend.name}' 2>&1"
         ).output.trim()
         val pid = value(out, "pid")
         val uid = value(out, "uid")
@@ -313,7 +338,7 @@ class FridaManager(
                 "backend ${backend.name}: ${out.take(160).ifBlank { tail.take(160) }}",
                 ok = false,
             )
-            return@withContext FridaLaunch(
+            return FridaLaunch(
                 ok = false,
                 backend = backend.name,
                 detail = "frida-server did not start through the ${backend.name} backend. " +
@@ -332,7 +357,7 @@ class FridaManager(
             "pid $pid · uid ${uid.ifBlank { "?" }} · backend ${backend.name}",
             ok = privileged,
         )
-        FridaLaunch(
+        return FridaLaunch(
             ok = true,
             pid = pid,
             backend = backend.name,
@@ -343,50 +368,61 @@ class FridaManager(
     }
 
     suspend fun stop(): ShellResult = withContext(Dispatchers.IO) {
-        val backend = bestBackend()
-        val script = stageScript(STOP_SCRIPT, shell(STOP_SCRIPT_BODY))
-        val result = if (backend != null) {
-            adb.shell("timeout 12 ${backend.command} 'sh $script' 2>&1")
-        } else {
-            adb.shell("timeout 12 sh $script 2>&1")
+        runCatching {
+            val backend = bestBackend()
+            val script = stageScript(STOP_SCRIPT, shell(STOP_SCRIPT_BODY))
+            val result = if (backend != null) {
+                adb.shell("timeout -k 2 12 ${backend.command} 'sh $script' 2>&1")
+            } else {
+                adb.shell("timeout -k 2 12 sh $script 2>&1")
+            }
+            val remaining = result.output.trim()
+            if (remaining.contains("stopped")) {
+                log.record("FRIDA", "Stopped frida-server", "via ${backend?.name ?: "adb shell"}")
+            } else {
+                log.record(
+                    "FRIDA",
+                    "frida-server still running",
+                    remaining.take(120).ifBlank { "no answer" },
+                    ok = false,
+                )
+            }
+            result
+        }.getOrElse { err ->
+            val msg = err.message ?: err.javaClass.simpleName
+            log.record("FRIDA", "Could not stop frida-server", msg, ok = false)
+            ShellResult(msg, -1)
         }
-        val remaining = result.output.trim()
-        if (remaining.contains("stopped")) {
-            log.record("FRIDA", "Stopped frida-server", "via ${backend?.name ?: "adb shell"}")
-        } else {
-            log.record(
-                "FRIDA",
-                "frida-server still running",
-                remaining.take(120).ifBlank { "no answer" },
-                ok = false,
-            )
-        }
-        result
     }
 
     suspend fun uninstall(): Boolean = withContext(Dispatchers.IO) {
-        val stopped = stop()
-        val stillRunning = stopped.output.contains("still=")
-        val backend = bestBackend()
-        val command = "rm -f /data/local/tmp/$remoteName /data/local/tmp/$remoteName.log " +
-            "/data/local/tmp/$remoteName.backend; " +
-            "test -e /data/local/tmp/$remoteName && echo present || echo gone"
-        val out = if (backend != null) {
-            adb.shell("timeout 8 ${backend.command} '$command' 2>&1").output
-        } else {
-            adb.shell("timeout 8 sh -c '$command' 2>&1").output
+        runCatching {
+            val stopped = stop()
+            val stillRunning = stopped.output.contains("still=")
+            val backend = bestBackend()
+            val command = "rm -f /data/local/tmp/$remoteName /data/local/tmp/$remoteName.log " +
+                "/data/local/tmp/$remoteName.backend; " +
+                "test -e /data/local/tmp/$remoteName && echo present || echo gone"
+            val out = if (backend != null) {
+                adb.shell("timeout -k 2 8 ${backend.command} '$command' 2>&1").output
+            } else {
+                adb.shell("timeout -k 2 8 sh -c '$command' 2>&1").output
+            }
+            // Deleting the file is not removal if the process survived: without a
+            // root backend the shell can unlink a root-owned binary but cannot
+            // signal the running server, which would keep attaching until reboot.
+            val removed = out.contains("gone") && !stillRunning
+            log.record(
+                "FRIDA",
+                if (removed) "Removed frida-server" else "Removal incomplete",
+                if (!removed && stillRunning) "the server is still running" else "",
+                ok = removed,
+            )
+            removed
+        }.getOrElse { err ->
+            log.record("FRIDA", "Removal failed", err.message ?: err.javaClass.simpleName, ok = false)
+            false
         }
-        // Deleting the file is not removal if the process survived: without a
-        // root backend the shell can unlink a root-owned binary but cannot
-        // signal the running server, which would keep attaching until reboot.
-        val removed = out.contains("gone") && !stillRunning
-        log.record(
-            "FRIDA",
-            if (removed) "Removed frida-server" else "Removal incomplete",
-            if (!removed && stillRunning) "the server is still running" else "",
-            ok = removed,
-        )
-        removed
     }
 
     fun deviceArchFor(abi: String): ElfArch = when {
@@ -405,7 +441,7 @@ class FridaManager(
      */
     private suspend fun probeBackend(name: String, command: String): Backend? {
         val out = runCatching {
-            adb.shell("timeout 6 $command 'id -u; grep ^CapEff: /proc/self/status' 2>/dev/null")
+            adb.shell("timeout -k 2 6 $command 'id -u; grep ^CapEff: /proc/self/status' 2>/dev/null")
                 .output
         }.getOrDefault("")
         val uid = out.lineSequence().map { it.trim() }
@@ -417,12 +453,9 @@ class FridaManager(
     }
 
     private suspend fun bestBackend(): Backend? {
-        val daemon = probeBackend("daemon", "$DAEMON -c")
-        if (daemon?.privileged == true) return daemon
-        // Only try Magisk while its su path exists. Probing a missing or dead
-        // su can spawn the approval path that never renders on this headset;
-        // a negative result is also cached briefly so a screen refresh does
-        // not repeat it.
+        // Prefer Magisk (u:r:magisk:s0) when /system/bin/su is present and
+        // privileged so frida-server does not run inside u:r:shell:s0. Fall
+        // back to the uid-0 daemon whenever Magisk is unavailable or limited.
         val now = System.currentTimeMillis()
         val magisk = if (now >= magiskDownUntil) {
             val suPresent = adb.shell("test -e /system/bin/su && echo yes")
@@ -439,14 +472,16 @@ class FridaManager(
             null
         }
         if (magisk?.privileged == true) return magisk
-        return daemon ?: magisk
+        val daemon = probeBackend("daemon", "$DAEMON -c")
+        if (daemon?.privileged == true) return daemon
+        return magisk ?: daemon
     }
 
     private suspend fun visiblePid(backend: Backend?): String {
         val output = if (backend == null) {
             adb.shell("pidof $remoteName 2>/dev/null").output
         } else {
-            adb.shell("timeout 6 ${backend.command} 'pidof $remoteName 2>/dev/null' 2>/dev/null")
+            adb.shell("timeout -k 2 6 ${backend.command} 'pidof $remoteName 2>/dev/null' 2>/dev/null")
                 .output
         }
         return output.lineSequence().flatMap { it.trim().split(' ').asSequence() }
@@ -456,7 +491,7 @@ class FridaManager(
     private suspend fun readProcStatus(backend: Backend?, pid: String): String = runCatching {
         if (backend != null) {
             adb.shell(
-                "timeout 6 ${backend.command} 'grep -E \"^(Uid|CapEff):\" /proc/$pid/status' 2>/dev/null"
+                "timeout -k 2 6 ${backend.command} 'grep -E \"^(Uid|CapEff):\" /proc/$pid/status' 2>/dev/null"
             ).output
         } else {
             adb.shell("grep -E \"^(Uid|CapEff):\" /proc/$pid/status 2>/dev/null").output
@@ -487,6 +522,7 @@ class FridaManager(
         BACKEND=@@{1:-unknown}
         for pid in @@(pidof @@NAME 2>/dev/null); do kill "@@pid" 2>/dev/null; done
         sleep 0.3
+        rm -rf /data/local/tmp/re.frida.server 2>/dev/null || true
         : > "@@LOG" 2>/dev/null
         chmod 666 "@@LOG" 2>/dev/null
         echo "@@BACKEND" > /data/local/tmp/@@NAME.backend 2>/dev/null

@@ -103,4 +103,46 @@ class PayloadLayoutTest {
         assertFalse("the rule must not exec a staged su", rule.contains("asuid"))
         assertTrue("the rule must compare a copy before replacing it", rule.contains("cmp -s"))
     }
+
+    @Test
+    fun sessionInitializesAppUidBeforeMagiskBranch() {
+        val session = File(assetsDir(), "session.sh").readText()
+        val initAt = session.indexOf("APPUID=\"\"")
+        val magiskBranchAt = session.indexOf("if [ \"\$MAGISK_ATTEMPT\" = yes ]; then")
+        assertTrue("APPUID must be initialized before the MAGISK_ATTEMPT branch", initAt in 0 until magiskBranchAt)
+    }
+
+    @Test
+    fun magiskPayloadParsesSqliteValueAndRestagesStubApk() {
+        val magisk = File(assetsDir(), "singularity_magisk.sh").readText()
+        assertTrue(
+            "singularity_magisk.sh must strip value= from magisk --sqlite output",
+            magisk.contains("sed -n 's/^value=//p'"),
+        )
+        assertTrue(
+            "singularity_magisk.sh must re-stage stub.apk before restarting magiskd",
+            magisk.contains("restage_stub_apk"),
+        )
+        assertTrue(
+            "singularity_magisk.sh must re-prepare worker dirs on post-fs-data retry",
+            magisk.contains("prepare_intlroot_worker"),
+        )
+    }
+
+    @Test
+    fun guardRepairsDbAndStubBeforeRestartingMagiskd() {
+        val guard = File(assetsDir(), "guard.sh").readText()
+        val startFn = guard.substringAfter("start_magiskd() {").substringBefore("\n}\n")
+        assertTrue("start_magiskd must call repair_db_perms", startFn.contains("repair_db_perms"))
+        assertTrue("start_magiskd must restage stub.apk", startFn.contains("stub.apk"))
+    }
+
+    @Test
+    fun sessionResetsStaleMagiskManagerProcess() {
+        val session = File(assetsDir(), "session.sh").readText()
+        assertTrue(
+            "session.sh must force-stop stale Magisk Manager so Superuser tab is not greyed out",
+            session.contains("am force-stop \"\$MGR_PKG\""),
+        )
+    }
 }

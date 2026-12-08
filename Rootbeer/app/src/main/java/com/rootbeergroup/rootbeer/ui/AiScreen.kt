@@ -201,13 +201,24 @@ fun AiScreen(
                 val full = AiClient.send(
                     config = config,
                     messages = history,
-                    onReasoning = { reasoningChars += it.length },
+                    onReasoning = { chunk ->
+                        scope.launch {
+                            if (activeRequest === request) {
+                                reasoningChars += chunk.length
+                            }
+                        }
+                    },
                 ) { delta ->
                     buffer.append(delta)
-                    val updated = messages.toMutableList()
-                    if (index in updated.indices) {
-                        updated[index] = ChatMessage("assistant", buffer.toString())
-                        messages = updated
+                    val snapshot = buffer.toString()
+                    scope.launch {
+                        if (activeRequest === request) {
+                            val updated = messages.toMutableList()
+                            if (index in updated.indices) {
+                                updated[index] = ChatMessage("assistant", snapshot)
+                                messages = updated
+                            }
+                        }
                     }
                 }
                 if (buffer.isEmpty()) buffer.append(full)
@@ -227,8 +238,8 @@ fun AiScreen(
                     activeRequest = null
                     conversationId = threadId
                     messages = finalMessages
+                    streaming = false
                 }
-                streaming = false
                 if (isActive) {
                     if (text.isNotBlank()) speak(text)
                     else error?.let { speak("The assistant failed: $it") }
@@ -429,7 +440,10 @@ fun AiScreen(
 
     SideEffect {
         speaker.beforeSpeak = { listener.pause("Speaking…") }
-        speaker.onDone = { listener.resumeIfHandsFree() }
+        speaker.onDone = {
+            if (voiceStatus.startsWith("Speaking")) voiceStatus = ""
+            listener.resumeIfHandsFree()
+        }
         speaker.onUnavailable = {
             voiceStatus = "Voice isn't available on this device. Android text-to-speech " +
                 "is disabled or missing; the answer is still shown above."

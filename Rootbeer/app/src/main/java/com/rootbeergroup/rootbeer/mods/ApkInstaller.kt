@@ -21,6 +21,15 @@ import java.io.File
 class InstallResultReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, Int.MIN_VALUE)
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            @Suppress("DEPRECATION")
+            val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+            if (confirm != null) {
+                confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching { context.startActivity(confirm) }
+            }
+            return
+        }
         val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
         val ok = status == PackageInstaller.STATUS_SUCCESS
         val app = context.applicationContext as? RootbeerApp ?: return
@@ -43,12 +52,13 @@ object ApkInstaller {
             // cannot stand in for it. Refuse instead of letting Android fail.
             val base = apks.firstOrNull { it.name == "base.apk" } ?: return@withContext false
             val ordered = listOf(base) + apks.filterNot { it == base }
+            var sessionId = -1
             runCatching {
                 val installer = context.packageManager.packageInstaller
                 val params = PackageInstaller.SessionParams(
                     PackageInstaller.SessionParams.MODE_FULL_INSTALL
                 )
-                val sessionId = installer.createSession(params)
+                sessionId = installer.createSession(params)
                 installer.openSession(sessionId).use { session ->
                     ordered.forEachIndexed { index, file ->
                         val name = if (index == 0) "base.apk" else file.name
@@ -68,6 +78,10 @@ object ApkInstaller {
                     session.commit(pending.intentSender)
                 }
                 true
+            }.onFailure {
+                if (sessionId >= 0) {
+                    runCatching { context.packageManager.packageInstaller.abandonSession(sessionId) }
+                }
             }.getOrDefault(false)
         }
 }

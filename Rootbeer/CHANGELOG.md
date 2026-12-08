@@ -1,5 +1,73 @@
 # ROOTBEER changelog
 
+## v1.29 — root & Magisk stability fixes, easier navigation & new root tools (versionCode 21)
+
+- **New features & easier navigation**
+  - Added a **Quick Jump** search palette in the top bar for 1-tap access to
+    every screen and sub-screen (Lantern Root, Root Shell, Power & Magisk, Root
+    Apps, CPU Governor, Mods, Tools, Rooty AI, Developer Hub, Settings).
+  - Made the top-bar `ROOTED` / `LANTERN` badge and `ADB` / `offline` status
+    indicator clickable shortcuts straight to Lantern Root (auto-connecting ADB
+    when offline).
+  - Moved the **Quick jump** grid to the top of Home with direct 1-tap tiles for
+    Lantern Root, Root Shell, Power & Magisk, Root Apps, Mods, CPU Tuning,
+    Tools, Rooty AI, Developer, and Settings.
+  - Added an interactive **Root Shell** screen supporting both root (`su` /
+    daemon) and ADB shell modes with 1-tap Quest preset chips, exit-code pills,
+    and copyable output.
+  - Added a **Power & Magisk Controls** screen with 1-tap **Restart Magisk
+    Manager**, **Soft reboot (restart zygote)**, **Full reboot**, and live
+    **Root Supervisor (`guard.sh`)** status & log viewer.
+- **Root & Magisk stability**
+  - Fixed Magisk Manager showing Superuser and Modules greyed out after rooting:
+    if Magisk Manager was already running before `magiskd` started, it cached a
+    not-rooted state for the life of that process. `session.sh` and the post-root
+    launcher now `am force-stop` Magisk Manager so it cold-starts against the
+    live `magiskd`.
+  - Fixed `session.sh` aborting under `set -u` (`APPUID: parameter not set`) on
+    SELinux-enforcing / daemon-only headsets (Quest 3S), which previously skipped
+    `guard.sh`, `rootbeer_result`, `system_server` recovery, and `SESSION_DONE`.
+  - Fixed `singularity_magisk.sh` misparsing `magisk --sqlite` (`value=1` vs `1`),
+    which silently disabled Zygisk on every root session.
+  - Re-staged `/debug_ramdisk/stub.apk` before restarting `magiskd` in both
+    `singularity_magisk.sh` and `guard.sh`, preventing Magisk Manager from
+    self-uninstalling after a daemon restart.
+  - Restored `$INTLROOT/config` and `0777` worker partition directories on
+    `--post-fs-data` retries in `singularity_magisk.sh`.
+  - Fixed `guard.sh` `start_magiskd()` to repair `magisk.db` permissions before
+    launch, upgraded `magisk_healthy()` to verify DB writability, reduced
+    `BOOTSTRAP_GRACE` from 180s to 30s so soft-reboot recovery isn't blocked,
+    and added `-k 2` to all `timeout` calls across `guard.sh`, `session.sh`,
+    `RootSession.kt`, and `RootOps.kt`.
+  - Made `AdbController.shell()` cancellable with real exit codes and quoted
+    remote paths; fixed `discoverPorts()` concurrent modification, `refresh()`
+    disconnect race, and `AdbKeyStore` stream leak.
+  - Re-read `softReboot` / `openMagisk` settings at decision time in
+    `RootSession`, prevented duplicate zygote restarts, guarded post-root Magisk
+    launches, added stalled-epilogue settlement, and made log timestamps
+    thread-safe.
+- **App bug fixes**
+  - Fixed `CpuManager.apply()` reading `echo` instead of `cat` and inverted
+    min/max frequency write order.
+  - Fixed `ApkInstaller` split-APK restore ignoring `STATUS_PENDING_USER_ACTION`
+    and leaking abandoned sessions.
+  - Fixed `FridaManager` preferring `rb_daemon` (`u:r:shell:s0`) over Magisk
+    `su` (`u:r:magisk:s0`), cleaned stale `/data/local/tmp/re.frida.server` on
+    start, wrapped ADB calls to prevent disconnect crashes, streamed SHA-256
+    digests instead of loading full binaries into RAM, quoted binary paths, and
+    fixed `${arch.label}` formatting.
+  - Fixed `ModManager` null `sourceDir` handling, partial backup cleanup, and
+    APK label resolution.
+  - Fixed `Updater.download()` HTTP status check, `available.size` fallback,
+    immediate downloading state, and missing-cache-file check.
+  - Fixed `RootScreen` unreachable ADB state messages, `PairDialog` snackbar
+    cancellation / port validation / post-pair root probe, `Run again` button
+    enabled state, and `MainActivity` / `HomeScreen` root status refresh.
+  - Fixed `AiClient` `optString` returning literal `"null"` on reasoning models,
+    socket disconnect on stream cancel, `AiScreen` main-thread state updates and
+    stuck `"Speaking…"` banner, `Shell.run()` thread safety, and `DiagnosticReport`
+    chooser URI permissions.
+
 ## v1.28 — native root-tool compatibility (versionCode 20)
 
 - Rootbeer now publishes `/data/local/tmp/su` as a symlink to the verified

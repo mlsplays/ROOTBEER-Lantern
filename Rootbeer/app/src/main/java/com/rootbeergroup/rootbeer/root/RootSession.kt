@@ -159,8 +159,8 @@ class RootSession(
     suspend fun listRootPolicies(): Result<Map<Int, Int>> = runCatching {
         requireAdb()
         val raw = adb.shell(
-            "timeout 15 su -c 'magisk --sqlite \"SELECT uid,policy FROM policies\"' 2>&1 " +
-                "|| echo __POLICY_FAIL__"
+            "timeout -k 2 15 su -c 'magisk --sqlite \"SELECT uid,policy FROM policies\"' 2>&1 " +
+                "&& echo __POLICY_OK__ || echo __POLICY_FAIL__"
         ).output
         policyFailure(raw)?.let { error(it) }
         parsePolicies(raw)
@@ -176,8 +176,8 @@ class RootSession(
                 "VALUES($uid,$policy,0,1,0)"
         }
         val raw = adb.shell(
-            "timeout 15 su -c 'magisk --sqlite \"$sql\"' 2>&1 " +
-                "|| echo __POLICY_FAIL__"
+            "timeout -k 2 15 su -c 'magisk --sqlite \"$sql\"' 2>&1 " +
+                "&& echo __POLICY_OK__ || echo __POLICY_FAIL__"
         ).output
         policyFailure(raw)?.let { error(it) }
     }
@@ -190,9 +190,12 @@ class RootSession(
 
     private fun policyFailure(raw: String): String? {
         val text = raw.trim()
-        if (text.isEmpty()) return null
         val lower = text.lowercase(Locale.US)
+        val ok = lower.contains("__policy_ok__")
         val failed = lower.contains("__policy_fail__")
+        if (text.isEmpty() || (!ok && !failed)) {
+            return "Magisk did not respond in time; check that Magisk is running"
+        }
         return when {
             lower.contains("inaccessible or not found") ->
                 "Magisk is not running on this boot — root with Magisk first"
@@ -254,7 +257,7 @@ class RootSession(
             adb.shell("ls -l /system/bin/su 2>/dev/null").output.trim()
         }.getOrDefault("")
         val suUid = runCatching {
-            adb.shell("timeout 8 su -c 'id -u' 2>/dev/null").output.trim()
+            adb.shell("timeout -k 2 8 su -c 'id -u' 2>/dev/null").output.trim()
         }.getOrDefault("")
         val magiskRooted = suUid == "0"
         // The fallback daemon is started near the end of session.sh; give it a
@@ -268,7 +271,7 @@ class RootSession(
             for (attempt in 1..DAEMON_PROBE_ATTEMPTS) {
                 uid = runCatching {
                     adb.shell(
-                        "timeout 8 /data/local/tmp/rb_su -c 'id -u' 2>/dev/null"
+                        "timeout -k 2 8 /data/local/tmp/rb_su -c 'id -u' 2>/dev/null"
                     ).output.trim()
                 }.getOrDefault("")
                 if (uid == "0") break
@@ -301,11 +304,11 @@ class RootSession(
             adb.shell("chmod 755 /data/local/tmp/guard.sh")
             val start = "setsid /data/local/tmp/guard.sh >/dev/null 2>&1 </dev/null &"
             runCatching {
-                adb.shell("timeout 10 /data/local/tmp/rb_su -c '$start' 2>&1")
+                adb.shell("timeout -k 2 10 /data/local/tmp/rb_su -c '$start' 2>&1")
             }
             var up = guardRunning()
             if (!up) {
-                runCatching { adb.shell("timeout 10 su -c '$start' 2>&1") }
+                runCatching { adb.shell("timeout -k 2 10 su -c '$start' 2>&1") }
                 delay(1_000)
                 up = guardRunning()
             }
@@ -572,18 +575,25 @@ class RootSession(
                     )
                 }
 
+                val liveSettings = settings.state.value
+                val sessionRestartedZygote = result.contains("zygote_restarted=1")
+                val wantSoftReboot = liveSettings.softReboot && !alreadyRooted && !sessionRestartedZygote
                 val magiskPkg = detectMagiskPackage()
-                if (s.softReboot || s.openMagisk) {
-                    stageMagiskLauncher(magiskPkg, if (s.softReboot && !alreadyRooted) 12 else 1)
+                if (wantSoftReboot || liveSettings.openMagisk) {
+                    runCatching {
+                        stageMagiskLauncher(magiskPkg, if (wantSoftReboot) 12 else 1)
+                    }.onFailure { err ->
+                        log("WARN", "Could not stage Magisk launcher: ${err.message ?: err.javaClass.simpleName}")
+                    }
                 }
 
-                if (s.softReboot && !alreadyRooted) {
+                if (wantSoftReboot) {
                     // A zygote restart is the point where a fragile magiskd
                     // dies. Make sure the uid-0 daemon is answering first, so
                     // root survives even if Magisk does not come back.
                     val spare = runCatching {
                         adb.shell(
-                            "timeout 8 /data/local/tmp/rb_su -c 'id -u' 2>/dev/null"
+                            "timeout -k 2 8 /data/local/tmp/rb_su -c 'id -u' 2>/dev/null"
                         ).output.trim()
                     }.getOrDefault("")
                     if (spare == "0") {
@@ -598,27 +608,36 @@ class RootSession(
                     _state.update { it.copy(progress = "Soft rebooting (zygote)…") }
                     if (magiskPkg != null) {
                         log("EXEC", "Arming the Magisk launcher for after the reload")
-                        adb.shell(
-                            "su -c 'setsid /data/local/tmp/rootbeer_open_magisk.sh " +
-                                ">/data/local/tmp/rootbeer_open_magisk.log 2>&1 < /dev/null &'"
-                        )
+                        runCatching {
+                            adb.shell(
+                                "timeout -k 2 10 su -c 'setsid /data/local/tmp/rootbeer_open_magisk.sh " +
+                                    ">/data/local/tmp/rootbeer_open_magisk.log 2>&1 < /dev/null &'"
+                            )
+                        }
                     }
                     log("WARN", "Soft reboot: restarting zygote — the headset UI will reload")
                     delay(2000)
                     val restart = runCatching {
                         adb.shell(
-                            "timeout 15 su -c 'setprop ctl.restart zygote' 2>&1"
+                            "timeout -k 2 15 su -c 'setprop ctl.restart zygote' 2>&1"
                         ).output.trim()
                     }.getOrDefault("")
                     if (restart.isNotBlank()) log("INFO", restart)
                     log("INFO", "Zygote restart requested. Magisk opens when the UI is back.")
                     softRebooted = true
-                } else if (s.openMagisk) {
+                } else if (sessionRestartedZygote) {
+                    log("INFO", "Session already restarted zygote to recover system_server")
+                    softRebooted = true
+                } else if (liveSettings.openMagisk && magiskPkg != null) {
                     log("EXEC", "Opening Magisk")
-                    adb.shell(
-                        "su -c 'setsid /data/local/tmp/rootbeer_open_magisk.sh " +
-                            ">/data/local/tmp/rootbeer_open_magisk.log 2>&1 < /dev/null &'"
-                    )
+                    runCatching {
+                        adb.shell(
+                            "timeout -k 2 10 su -c 'setsid /data/local/tmp/rootbeer_open_magisk.sh " +
+                                ">/data/local/tmp/rootbeer_open_magisk.log 2>&1 < /dev/null &'"
+                        )
+                    }.onFailure { err ->
+                        log("WARN", "Could not open Magisk automatically: ${err.message ?: err.javaClass.simpleName}")
+                    }
                 }
             }
 
@@ -665,7 +684,6 @@ class RootSession(
                     phase = Phase.DONE,
                     progress = when {
                         finalProbe.viaDaemon -> "Root active (daemon)"
-                        softRebooted -> "Soft reboot requested"
                         else -> "Root active"
                     },
                 )
@@ -907,6 +925,15 @@ class RootSession(
                 return null
             }
 
+            // If the session epilogue genuinely stalls after the payload already
+            // finished (e.g. a VR prompt or slow pm query), settle once root is
+            // live so the UI does not stay stuck on "Rooting". Wait for 35s of
+            // silence so we never cut off mirror build, policy seeding, or guard.sh.
+            if (text.contains("payload_rc=0") && now - lastChangeAt > 35_000L && probeRoot().rooted) {
+                log("OK", "Root is live after epilogue stall; continuing")
+                return null
+            }
+
             val early = runCatching {
                 adb.shell("cat /data/local/tmp/rootbeer_exploit.log 2>/dev/null").output
             }.getOrDefault("")
@@ -1129,6 +1156,9 @@ class RootSession(
             // `am start` exits 0 even when the spatial window placement times
             // out, so its exit code is NOT a success signal here.
             appendLine("sleep $delaySeconds")
+            // Magisk Manager caches root status at process startup; force-stop
+            // any pre-root instance so the launch cold-starts against live magiskd.
+            appendLine("am force-stop '$pkg' 2>/dev/null || true")
             appendLine("i=0")
             appendLine("while [ \"\$i\" -lt 180 ]; do")
             appendLine("  echo \"[\$(date '+%H:%M:%S')] attempt \$i\"")
@@ -1175,7 +1205,7 @@ class RootSession(
     }
 
     private fun log(tag: String, message: String) {
-        val time = TIME.format(Date())
+        val time = TIME.get()!!.format(Date())
         Log.i(TAG, "[$tag] $message")
         _state.update { current ->
             current.copy(logs = (current.logs + LogLine(time, tag, message)).takeLast(800))
@@ -1184,7 +1214,7 @@ class RootSession(
 
     private fun appVersion(): String = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName
-    }.getOrNull().orEmpty().ifBlank { "1.28" }
+    }.getOrNull().orEmpty().ifBlank { "1.29" }
 
     /** Reads session.log plus only the new bytes of the tmpfs fallback log. */
     private suspend fun readSessionLogs(fallbackOffset: Long): String = runCatching {
@@ -1235,7 +1265,9 @@ class RootSession(
         private const val WARMUP_WINDOW_MS = 25_000L
         private const val BOOT_SETTLE_SECONDS = 75.0
         private const val MAX_SETTLE_POLLS = 20
-        private val TIME = SimpleDateFormat("HH:mm:ss", Locale.US)
+        private val TIME = object : ThreadLocal<SimpleDateFormat>() {
+            override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
+        }
 
         /**
          * Printed by the exploit before it spawns a child, sprays, or plants.

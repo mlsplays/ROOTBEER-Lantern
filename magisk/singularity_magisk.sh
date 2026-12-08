@@ -58,6 +58,25 @@ wait_magiskd() {
   return 1
 }
 
+# preserve_stub_apk() removes $MAGISKTMP/stub.apk on the first --post-fs-data.
+# Whenever magiskd is restarted later, re-stage stub.apk from DATABIN so
+# trusted_cert stays populated and Magisk Manager does not self-uninstall.
+restage_stub_apk() {
+  if [ -f "$DATABIN/stub.apk" ] && [ ! -f "$MAGISKTMP/stub.apk" ]; then
+    cp -af "$DATABIN/stub.apk" "$MAGISKTMP/stub.apk" 2>/dev/null
+    chmod 644 "$MAGISKTMP/stub.apk" 2>/dev/null
+  fi
+}
+
+prepare_intlroot_worker() {
+  { echo "KEEPVERITY=true"; echo "KEEPFORCEENCRYPT=true"; echo "RECOVERYMODE=false"; } > "$INTLROOT/config"
+  chmod 0777 "$INTLROOT/worker" 2>/dev/null
+  for p in system system_ext vendor product odm oem vendor_dlkm odm_dlkm system_dlkm \
+           my_product my_stock my_heytap my_carrier my_region my_bigball my_manifest; do
+    mkdir -p "$INTLROOT/worker/$p" 2>/dev/null && chmod 0777 "$INTLROOT/worker/$p" 2>/dev/null
+  done
+}
+
 # --- 1. prerequisites --------------------------------------------------------
 [ "$(id -u 2>/dev/null)" = 0 ] || die prereq not_root
 
@@ -133,20 +152,20 @@ if pgrep -x magiskd >/dev/null 2>&1; then
   # A SELECT succeeds on a 0000/read-only database, which is exactly the
   # "grants do not stick" failure. Prove a write transaction instead, then
   # remove the sentinel so no user-visible setting is left behind.
-  if ! "$MAGISKTMP/magisk64" --sqlite \
+  if ! timeout -k 2 8 "$MAGISKTMP/magisk64" --sqlite \
       "INSERT OR REPLACE INTO settings(key,value) VALUES('rootbeer_health','1')" \
       >/dev/null 2>&1; then
     # A live daemon can hold the DB briefly; one retry distinguishes a busy
     # lock from the persistent read-only handle this check exists to catch.
     sleep 1
-    "$MAGISKTMP/magisk64" --sqlite \
+    timeout -k 2 8 "$MAGISKTMP/magisk64" --sqlite \
       "INSERT OR REPLACE INTO settings(key,value) VALUES('rootbeer_health','1')" \
       >/dev/null 2>&1 || healthy=0
   fi
-  if ! "$MAGISKTMP/magisk64" --sqlite \
+  if ! timeout -k 2 8 "$MAGISKTMP/magisk64" --sqlite \
       "DELETE FROM settings WHERE key='rootbeer_health'" >/dev/null 2>&1; then
     sleep 1
-    "$MAGISKTMP/magisk64" --sqlite \
+    timeout -k 2 8 "$MAGISKTMP/magisk64" --sqlite \
       "DELETE FROM settings WHERE key='rootbeer_health'" \
       >/dev/null 2>&1 || healthy=0
   fi
@@ -160,6 +179,8 @@ if pgrep -x magiskd >/dev/null 2>&1; then
     log "restarting magiskd so it loads the su-prompt shim"
     for p in $(pgrep -x magiskd); do kill -9 "$p" 2>/dev/null; done
     sleep 1
+    restage_stub_apk
+    chmod 600 "$SECURE_DIR/magisk.db" 2>/dev/null
     "$MAGISKTMP/magisk64" --post-fs-data >/dev/null 2>&1
     wait_magiskd || healthy=0
     dpid=$(pgrep -x magiskd | head -n 1)
@@ -438,11 +459,7 @@ fi
 # root. Without these workarounds the overlay build dies with EACCES and every
 # module/Zygisk silently stops working. Pre-create the partition roots
 # traversable; the LD_PRELOAD shim ignores the label EPERM.
-chmod 0777 "$INTLROOT/worker" 2>/dev/null
-for p in system system_ext vendor product odm oem vendor_dlkm odm_dlkm system_dlkm \
-         my_product my_stock my_heytap my_carrier my_region my_bigball my_manifest; do
-  mkdir -p "$INTLROOT/worker/$p" 2>/dev/null && chmod 0777 "$INTLROOT/worker/$p" 2>/dev/null
-done
+prepare_intlroot_worker
 res "sl_magisk_worker=ready"
 
 # Zygisk is native-bridge based. Magisk normally enables it from the boot
@@ -464,7 +481,7 @@ if ! pgrep -x magiskd >/dev/null 2>&1; then
   wait_magiskd || log "WARNING: magiskd did not start early"
 fi
 
-ZYG_WANT=$("$MAGISK" --sqlite "SELECT value FROM settings WHERE key='zygisk'" 2>/dev/null)
+ZYG_WANT=$("$MAGISK" --sqlite "SELECT value FROM settings WHERE key='zygisk'" 2>/dev/null | sed -n 's/^value=//p' | head -n 1)
 log "zygisk setting before post-fs-data: ${ZYG_WANT:-<unset>}"
 if [ "$ZYG_WANT" = 1 ]; then
   "$MAGISK" --sqlite "INSERT OR REPLACE INTO settings(key,value) VALUES('zygisk',1)" >/dev/null 2>&1 \
@@ -496,6 +513,8 @@ if ! wait_magiskd; then
     mkdir -p "$INTLROOT/device" "$INTLROOT/worker" 2>/dev/null
     mount -t tmpfs -o mode=0755 magisk "$INTLROOT/worker" 2>/dev/null \
       && mount --make-private "$INTLROOT/worker" 2>/dev/null || true
+    prepare_intlroot_worker
+    restage_stub_apk
     log "cleared stale Magisk runtime state before retry"
   fi
   "$MAGISK" --post-fs-data 2>>/data/local/tmp/sl_pfd_err
@@ -545,6 +564,7 @@ case "$dbprobe" in
     log "WARNING: magisk.db not writable; restarting magiskd with a readable DB"
     for p in $(pgrep -x magiskd); do kill -9 "$p" 2>/dev/null; done
     sleep 1
+    restage_stub_apk
     chmod 600 "$SECURE_DIR/magisk.db" 2>/dev/null
     "$MAGISK" --post-fs-data 2>>/data/local/tmp/sl_pfd_err
     chmod 600 "$SECURE_DIR/magisk.db" 2>/dev/null
@@ -593,10 +613,13 @@ if [ -n "$ZYG_LIB" ]; then
     && log "zygisk armed for the zygote restart ($ZYG_LIB)" \
     || log "WARNING: --zygote-restart failed"
   res "sl_magisk_zygisk=armed lib=$ZYG_LIB"
-else
+elif [ "$ZYG_WANT" = 1 ]; then
   "$MAGISK" --sqlite "INSERT OR REPLACE INTO settings(key,value) VALUES('zygisk',0)" >/dev/null 2>&1
   log "WARNING: zygisk loader missing; leaving zygisk disabled"
   res "sl_magisk_zygisk=unavailable"
+else
+  log "zygisk disabled"
+  res "sl_magisk_zygisk=disabled"
 fi
 
 # A daemon can die while --service/--boot-complete run modules. The session

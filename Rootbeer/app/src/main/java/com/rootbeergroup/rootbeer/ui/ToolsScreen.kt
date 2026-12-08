@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FactCheck
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Share
@@ -88,6 +89,8 @@ fun ToolsScreen(
     adbState: AdbState,
     rootStateRooted: Boolean,
     updateState: Updater.State,
+    onOpenShell: () -> Unit,
+    onOpenPower: () -> Unit,
     onCheckUpdate: () -> Unit,
     onDownloadUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,
@@ -109,8 +112,20 @@ fun ToolsScreen(
             BeerCard {
                 CardHeader(
                     title = "Tools",
-                    subtitle = "Device facts and diagnostics, read from this device.",
+                    subtitle = "Root utilities, device facts, and diagnostics.",
                     icon = Icons.Rounded.Folder,
+                )
+                ActionRow(
+                    title = "Root shell",
+                    subtitle = "Run interactive root or ADB shell commands with 1-tap presets",
+                    icon = Icons.Rounded.Terminal,
+                    onClick = onOpenShell,
+                )
+                ActionRow(
+                    title = "Power & Magisk controls",
+                    subtitle = "Restart Magisk Manager, soft reboot, reboot, and inspect guard.sh",
+                    icon = Icons.Rounded.PowerSettingsNew,
+                    onClick = onOpenPower,
                 )
                 ToolPage.entries.forEach { entry ->
                     ActionRow(

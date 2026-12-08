@@ -155,6 +155,7 @@ fi
 echo "magisk_attempt=$MAGISK_ATTEMPT"
 
 PAYLOAD_RC=skip
+APPUID=""
 if [ "$MAGISK_ATTEMPT" = yes ]; then
   # A previous crash can leave Magisk's /debug_ramdisk tmpfs populated while
   # magiskd is dead. The payload refuses to mount over live content, so tear
@@ -265,7 +266,7 @@ if [ "$MAGISK_ATTEMPT" = yes ]; then
     MIRROR_ID=$(stat -Lc '%d:%i' /system/bin/magisk 2>/dev/null)
     DAEMON_ID=$(stat -Lc '%d:%i' "/proc/$MAGISK_PID/exe" 2>/dev/null)
     if [ -n "$MIRROR_ID" ] && [ "$MIRROR_ID" = "$DAEMON_ID" ]; then
-      if timeout 8 /system/bin/su -c 'id -u' 2>/dev/null | grep -qx 0; then
+      if timeout -k 2 8 /system/bin/su -c 'id -u' 2>/dev/null | grep -qx 0; then
         MIRROR_ACTIVE=yes
       fi
     else
@@ -307,7 +308,7 @@ if [ "$MAGISK_ATTEMPT" = yes ]; then
     # unrenderable VR prompt blocks this verification and the whole session
     # hangs here, even though magiskd is healthy.
     if [ -x /debug_ramdisk/magisk64 ]; then
-      /debug_ramdisk/magisk64 --sqlite \
+      timeout -k 2 10 /debug_ramdisk/magisk64 --sqlite \
         "INSERT OR REPLACE INTO policies(uid,policy,until,logging,notification) VALUES($APPUID,2,0,1,0)" \
         >/dev/null 2>&1
     fi
@@ -325,7 +326,7 @@ if [ "$MAGISK_ATTEMPT" = yes ]; then
     /data/adb/magisk/busybox nsenter -t "$ZY" -m -- sh -c '
       echo "ns=$(readlink /proc/self/ns/mnt)"
       ls -l /system/bin/su 2>&1
-      timeout 15 /system/bin/su -c id 2>&1
+      timeout -k 2 15 /system/bin/su -c id 2>&1
       echo "zygote_su_rc=$?"
     ' 2>&1
   fi
@@ -347,8 +348,8 @@ if [ "$MAGISK_ATTEMPT" = yes ]; then
   fi
 
   echo "===== magisk db ====="
-  /debug_ramdisk/magisk64 --sqlite 'SELECT uid,policy,until,logging,notification FROM policies ORDER BY uid' 2>&1
-  /debug_ramdisk/magisk64 --sqlite 'SELECT * FROM settings' 2>&1
+  timeout -k 2 10 /debug_ramdisk/magisk64 --sqlite 'SELECT uid,policy,until,logging,notification FROM policies ORDER BY uid' 2>&1
+  timeout -k 2 10 /debug_ramdisk/magisk64 --sqlite 'SELECT * FROM settings' 2>&1
 
   echo "===== final mounts under /system/bin ====="
   grep ' /system/bin ' /proc/self/mountinfo 2>&1
@@ -359,7 +360,7 @@ fi
 # daemon that was started at the top is the backend. The daemon stays running
 # as a hot spare even when Magisk wins, so root survives a later magiskd death
 # or zygote restart.
-if [ -x /system/bin/su ] && timeout 10 /system/bin/su -c 'id -u' 2>/dev/null | grep -qx 0; then
+if [ -x /system/bin/su ] && timeout -k 2 10 /system/bin/su -c 'id -u' 2>/dev/null | grep -qx 0; then
   FALLBACK=magisk
 elif [ "$DAEMON_ROOT" = yes ]; then
   echo "Magisk su is not usable; using the uid-0 fallback daemon"
@@ -416,8 +417,16 @@ if [ "$FALLBACK" = magisk ]; then
     echo "INSERT OR IGNORE INTO policies(uid,policy,until,logging,notification) VALUES($u,1,0,1,0);" >> "$POLICY_SQL"
   done
   if [ -s "$POLICY_SQL" ]; then
-    /debug_ramdisk/magisk64 --sqlite "$(cat "$POLICY_SQL")" 2>&1
-    echo "magisk_policies=$(/debug_ramdisk/magisk64 --sqlite 'SELECT count(*) FROM policies' 2>/dev/null)"
+    timeout -k 2 15 /debug_ramdisk/magisk64 --sqlite "$(cat "$POLICY_SQL")" 2>&1
+    echo "magisk_policies=$(timeout -k 2 10 /debug_ramdisk/magisk64 --sqlite 'SELECT count(*) FROM policies' 2>/dev/null)"
+  fi
+  # Magisk Manager caches Info.env / root status at process startup. If it was
+  # already running in the background before magiskd came up, bringing it to the
+  # foreground shows Superuser and Modules greyed out even though su works.
+  # Force-stop it once here so the next launch cold-starts against live magiskd.
+  if [ -n "$MGR_PKG" ]; then
+    timeout -k 2 8 am force-stop "$MGR_PKG" 2>/dev/null || true
+    echo "magisk_mgr_reset=$MGR_PKG"
   fi
 fi
 
@@ -489,7 +498,7 @@ ensure_tmp_su() {
 # earlier check and here, leaving a mirror that answers root but rejects the
 # app UID through is_client(). Only then is the compatibility link safe.
 LINK_SU_OK=no
-if [ -n "$APPUID" ]; then
+if [ -n "${APPUID:-}" ]; then
   link_out=$(timeout -k 2 10 /data/local/tmp/asuid "$APPUID" /system/bin/su -c 'id -u' 2>&1)
   link_rc=$?
   link_out=$(printf '%s' "$link_out" | tr -d '\r')
@@ -513,7 +522,8 @@ fi
 # affected; mode is restored to 0640 by the kernel on the next boot.
 if [ "$FALLBACK" = magisk ]; then
   for led in red green blue; do
-    /system/bin/su 1000 -c "chmod 666 /sys/class/leds/$led/brightness" 2>/dev/null
+    timeout -k 2 8 /data/local/tmp/asuid 1000 /system/bin/chmod 666 "/sys/class/leds/$led/brightness" 2>/dev/null ||
+      timeout -k 2 8 /system/bin/su 1000 -c "chmod 666 /sys/class/leds/$led/brightness" 2>/dev/null
   done
   echo "led_perm=$(ls -l /sys/class/leds/red/brightness 2>/dev/null | awk '{print $1}')"
 fi
@@ -566,6 +576,7 @@ echo "result written: $RESULT"
 if ! pidof system_server >/dev/null 2>&1; then
   echo "system_server absent after root; restarting zygote to restore the UI"
   setprop ctl.restart zygote 2>&1
+  echo "zygote_restarted=1" >> "$RESULT" 2>/dev/null
   echo "zygote restart requested"
 fi
 

@@ -9,15 +9,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.DeveloperMode
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,6 +61,11 @@ fun HomeScreen(
     rootState: RootSession.UiState,
     updateState: Updater.State,
     onNavigate: (Dest) -> Unit,
+    onOpenRootFlow: () -> Unit,
+    onOpenShell: () -> Unit,
+    onOpenPower: () -> Unit,
+    onOpenRootApps: () -> Unit,
+    onOpenCpu: () -> Unit,
     onCheckUpdate: () -> Unit,
     onDownloadUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,
@@ -69,7 +78,8 @@ fun HomeScreen(
     var loading by remember { mutableStateOf(true) }
     var refreshToken by remember { mutableStateOf(0) }
 
-    LaunchedEffect(refreshToken) {
+    val adbConnected = adbState is AdbState.Connected
+    LaunchedEffect(refreshToken, rootState.rooted, adbConnected) {
         loading = true
         snapshot = DeviceInfo.snapshot(context, adb = app.adb)
         loading = false
@@ -109,6 +119,93 @@ fun HomeScreen(
                 StatusPill(
                     text = "v${app.updater.currentVersion()}",
                     color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+
+        BeerCard {
+            CardHeader(
+                title = "Quick jump",
+                subtitle = "Every root tool and section is one tap away.",
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                QuickTile(
+                    title = "Lantern Root",
+                    subtitle = if (rootState.rooted) "rooted · active" else "root & ADB",
+                    icon = Icons.Rounded.Security,
+                    modifier = Modifier.weight(1f),
+                    onClick = onOpenRootFlow,
+                )
+                QuickTile(
+                    title = "Root Shell",
+                    subtitle = "run commands",
+                    icon = Icons.Rounded.Terminal,
+                    modifier = Modifier.weight(1f),
+                    onClick = onOpenShell,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                QuickTile(
+                    title = "Power & Magisk",
+                    subtitle = "restart & guard",
+                    icon = Icons.Rounded.PowerSettingsNew,
+                    modifier = Modifier.weight(1f),
+                    onClick = onOpenPower,
+                )
+                QuickTile(
+                    title = "Root Apps",
+                    subtitle = "superuser policy",
+                    icon = Icons.Rounded.AdminPanelSettings,
+                    modifier = Modifier.weight(1f),
+                    onClick = onOpenRootApps,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                QuickTile(
+                    title = "Mods",
+                    subtitle = "install & backup",
+                    icon = Icons.Rounded.Extension,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onNavigate(Dest.MODS) },
+                )
+                QuickTile(
+                    title = "CPU Tuning",
+                    subtitle = "governor & freq",
+                    icon = Icons.Rounded.Speed,
+                    modifier = Modifier.weight(1f),
+                    onClick = onOpenCpu,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                QuickTile(
+                    title = "Tools",
+                    subtitle = "Frida & logs",
+                    icon = Icons.Rounded.Build,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onNavigate(Dest.TOOLS) },
+                )
+                QuickTile(
+                    title = "Rooty AI",
+                    subtitle = settings.aiModel.ifBlank { "configure" },
+                    icon = Icons.Rounded.AutoAwesome,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onNavigate(Dest.AI) },
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                QuickTile(
+                    title = "Developer",
+                    subtitle = "docs & tools",
+                    icon = Icons.Rounded.DeveloperMode,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onNavigate(Dest.DEV) },
+                )
+                QuickTile(
+                    title = "Settings",
+                    subtitle = "ADB & appearance",
+                    icon = Icons.Rounded.Settings,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onNavigate(Dest.SETTINGS) },
                 )
             }
         }
@@ -198,61 +295,6 @@ fun HomeScreen(
                         )
                     }
                 }
-            }
-        }
-
-        BeerCard {
-            CardHeader(
-                title = "Jump back in",
-                subtitle = "Every section is one tap away from here."
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                QuickTile(
-                    title = "Root",
-                    subtitle = if (rootState.rooted) "active" else "manage",
-                    icon = Icons.Rounded.Security,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onNavigate(Dest.ROOT) },
-                )
-                QuickTile(
-                    title = "Mods",
-                    subtitle = "install & backup",
-                    icon = Icons.Rounded.Extension,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onNavigate(Dest.MODS) },
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                QuickTile(
-                    title = "Tools",
-                    subtitle = "diagnostics",
-                    icon = Icons.Rounded.Build,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onNavigate(Dest.TOOLS) },
-                )
-                QuickTile(
-                    title = "AI",
-                    subtitle = settings.aiModel.ifBlank { "configure" },
-                    icon = Icons.Rounded.AutoAwesome,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onNavigate(Dest.AI) },
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                QuickTile(
-                    title = "Developer",
-                    subtitle = "docs & tools",
-                    icon = Icons.Rounded.DeveloperMode,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onNavigate(Dest.DEV) },
-                )
-                QuickTile(
-                    title = "Settings",
-                    subtitle = "ADB & appearance",
-                    icon = Icons.Rounded.Settings,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onNavigate(Dest.SETTINGS) },
-                )
             }
         }
 

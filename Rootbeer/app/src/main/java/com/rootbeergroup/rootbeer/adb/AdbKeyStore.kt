@@ -69,7 +69,7 @@ class AdbKeyStore(private val dir: File) {
 
     private fun readCertificate(): Certificate? = runCatching {
         if (!certFile.exists()) return null
-        CertificateFactory.getInstance("X.509").generateCertificate(certFile.inputStream())
+        certFile.inputStream().use { CertificateFactory.getInstance("X.509").generateCertificate(it) }
     }.getOrNull()
 
     private fun sameKey(privateKey: PrivateKey, certificate: Certificate): Boolean {

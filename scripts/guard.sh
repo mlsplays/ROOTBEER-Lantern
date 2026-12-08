@@ -30,7 +30,7 @@ CLONE=/data/local/tmp/suclone
 MAGISK64=/debug_ramdisk/magisk64
 ADB64=/data/adb/magisk/magisk64
 SHIM=/data/local/tmp/librootbeer_su.so
-BOOTSTRAP_GRACE=180
+BOOTSTRAP_GRACE=30
 MAX_MAGISK_RESTARTS=5
 
 log() { echo "[$(date '+%m-%d %H:%M:%S')] $*" >>"$LOG" 2>/dev/null; }
@@ -75,7 +75,7 @@ magisk64_bin() {
 
 magiskd_pid() { pidof magiskd 2>/dev/null | awk '{print $1}'; }
 
-daemon_ok() { timeout 3 "$RBSU" -c 'id -u' 2>/dev/null | grep -qx 0; }
+daemon_ok() { timeout -k 2 3 "$RBSU" -c 'id -u' 2>/dev/null | grep -qx 0; }
 
 # BEGIN tmp-su rule
 # Native root tools (Quest Tools and several patchers) hard-code this path.
@@ -142,7 +142,7 @@ repair_db_perms() {
 
 start_daemon() {
   [ -x "$RBD" ] || return 1
-  LD_PRELOAD= timeout 10 setsid "$RBD" >>/data/local/tmp/rootbeer_daemon.log 2>&1 </dev/null
+  LD_PRELOAD= timeout -k 2 10 setsid "$RBD" >>/data/local/tmp/rootbeer_daemon.log 2>&1 </dev/null
   i=0
   while [ "$i" -lt 8 ]; do
     daemon_ok && return 0
@@ -157,10 +157,15 @@ start_magiskd() {
   [ "$(cat /sys/fs/selinux/enforce 2>/dev/null)" = 0 ] || return 1
   bin=$(magisk64_bin)
   [ -n "$bin" ] || return 1
+  repair_db_perms
+  if [ -f /data/adb/magisk/stub.apk ] && [ ! -f /debug_ramdisk/stub.apk ]; then
+    cp -af /data/adb/magisk/stub.apk /debug_ramdisk/stub.apk 2>/dev/null
+    chmod 644 /debug_ramdisk/stub.apk 2>/dev/null
+  fi
   if [ -f "$SHIM" ] && [ -r "$SHIM" ]; then
     export LD_PRELOAD="$SHIM"
   fi
-  timeout 20 "$bin" --daemon >>"$LOG" 2>&1
+  timeout -k 2 20 "$bin" --daemon >>"$LOG" 2>&1
   unset LD_PRELOAD
   i=0
   while [ "$i" -lt 30 ]; do
@@ -174,12 +179,17 @@ start_magiskd() {
 
 # A live PID is not a working daemon. A magiskd that is deadlocked in its
 # prompt/FIFO path still owns the PID and keeps the mirror check failing, so a
-# bounded SQLite round-trip is used to tell "running" from "responsive".
+# bounded SQLite write round-trip is used to tell "running" from "responsive"
+# and to catch a read-only 0000 magisk.db handle.
 magisk_healthy() {
   bin=$(magisk64_bin)
   [ -n "$bin" ] || return 1
   repair_db_perms
-  timeout 8 "$bin" --sqlite 'SELECT 1' >/dev/null 2>&1
+  timeout -k 2 8 "$bin" --sqlite \
+    "INSERT OR REPLACE INTO settings(key,value) VALUES('rootbeer_health','1')" \
+    >/dev/null 2>&1 || return 1
+  timeout -k 2 8 "$bin" --sqlite \
+    "DELETE FROM settings WHERE key='rootbeer_health'" >/dev/null 2>&1
 }
 
 # A mirror is only usable when magiskd is alive, /system/bin/magisk is the
@@ -191,13 +201,13 @@ mirror_ok() {
   a=$(stat -Lc '%d:%i' /system/bin/magisk 2>/dev/null)
   b=$(stat -Lc '%d:%i' "/proc/$mp/exe" 2>/dev/null)
   [ -n "$a" ] && [ "$a" = "$b" ] || return 1
-  timeout 6 /system/bin/su -c 'id -u' 2>/dev/null | grep -qx 0
+  timeout -k 2 6 /system/bin/su -c 'id -u' 2>/dev/null | grep -qx 0
 }
 
 # mirror_ok proves root su answers; the patcher calls su as its app UID. Probe
 # the same kind of caller before publishing a compatibility link to it.
 app_su_ok() {
-  own=$(timeout 20 pm list packages -U com.rootbeergroup.rootbeer 2>/dev/null |
+  own=$(timeout -k 2 20 pm list packages -U com.rootbeergroup.rootbeer 2>/dev/null |
     sed -n 's/.*uid:\([0-9]*\).*/\1/p' | head -n 1)
   [ -n "$own" ] || return 1
   timeout -k 2 8 /data/local/tmp/asuid "$own" /system/bin/su -c 'id -u' \
@@ -211,13 +221,13 @@ rebuild_mirror() {
   [ -n "$bin" ] || return 1
   i=0
   while [ "$i" -lt 4 ] && grep -q ' /system/bin tmpfs ' /proc/mounts 2>/dev/null; do
-    timeout 10 "$SUBM" rollback "$CLONE" >/dev/null 2>&1
+    timeout -k 2 10 "$SUBM" rollback "$CLONE" >/dev/null 2>&1
     i=$((i + 1))
   done
   umount -l "$CLONE" 2>/dev/null
   rm -rf "$CLONE" 2>/dev/null
   mkdir -p "$CLONE" 2>/dev/null || return 1
-  timeout 30 "$SUBM" build "$CLONE" "$bin" >>"$LOG" 2>&1
+  timeout -k 2 30 "$SUBM" build "$CLONE" "$bin" >>"$LOG" 2>&1
 }
 
 # Keep every installed third-party app at Deny so a new install cannot hang
@@ -228,12 +238,12 @@ seed_policies() {
   repair_db_perms
   SQL=/data/local/tmp/rootbeer_guard_policy.sql
   : >"$SQL" 2>/dev/null || return 0
-  own=$(timeout 20 pm list packages -U com.rootbeergroup.rootbeer 2>/dev/null |
+  own=$(timeout -k 2 20 pm list packages -U com.rootbeergroup.rootbeer 2>/dev/null |
     sed -n 's/.*uid:\([0-9]*\).*/\1/p' | head -n 1)
-  mgrpkg=$(timeout 20 pm list packages 2>/dev/null | sed -n 's/^package://p' | grep -i magisk | head -n 1)
+  mgrpkg=$(timeout -k 2 20 pm list packages 2>/dev/null | sed -n 's/^package://p' | grep -i magisk | head -n 1)
   mgruid=
   if [ -n "$mgrpkg" ]; then
-    mgruid=$(timeout 20 pm list packages -U "$mgrpkg" 2>/dev/null |
+    mgruid=$(timeout -k 2 20 pm list packages -U "$mgrpkg" 2>/dev/null |
       sed -n 's/.*uid:\([0-9]*\).*/\1/p' | head -n 1)
   fi
   for u in "$mgruid" "$own"; do
@@ -241,14 +251,14 @@ seed_policies() {
       echo "INSERT OR REPLACE INTO policies(uid,policy,until,logging,notification) VALUES($u,2,0,1,0);" >>"$SQL"
   done
   skip=" 0 1000 2000 ${own:-} ${mgruid:-} "
-  timeout 30 pm list packages -3 -U 2>/dev/null | while read -r pkg uidf; do
+  timeout -k 2 30 pm list packages -3 -U 2>/dev/null | while read -r pkg uidf; do
     u=${uidf#uid:}
     case "$u" in ''|*[!0-9]*) continue ;; esac
     case "$skip" in *" $u "*) continue ;; esac
     echo "INSERT OR IGNORE INTO policies(uid,policy,until,logging,notification) VALUES($u,1,0,1,0);" >>"$SQL"
   done
   if [ -s "$SQL" ]; then
-    timeout 15 "$bin" --sqlite "$(cat "$SQL")" >/dev/null 2>&1 || return 1
+    timeout -k 2 15 "$bin" --sqlite "$(cat "$SQL")" >/dev/null 2>&1 || return 1
   fi
   return 0
 }

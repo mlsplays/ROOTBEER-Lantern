@@ -10,6 +10,8 @@ import io.github.muntashirakon.adb.android.AdbMdns
 import com.rootbeergroup.rootbeer.data.SettingsStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,7 +25,9 @@ import java.io.File
 import java.io.IOException
 import java.security.PrivateKey
 import java.security.cert.Certificate
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
 
 sealed interface AdbState {
     data object Disconnected : AdbState
@@ -272,7 +276,7 @@ class AdbController(context: Context, private val settings: SettingsStore) {
      */
     private suspend fun discoverPorts(serviceType: String, timeoutMs: Long): List<Int> =
         withTimeoutOrNull(timeoutMs) {
-            val ports = LinkedHashSet<Int>()
+            val ports = CopyOnWriteArraySet<Int>()
             val discovered = CompletableDeferred<Unit>()
             val mdns = AdbMdns(appContext, serviceType) { _, port ->
                 if (port in 1..65535) {
@@ -331,20 +335,39 @@ class AdbController(context: Context, private val settings: SettingsStore) {
         }
     }
 
-    suspend fun shell(command: String, onLine: (String) -> Unit = {}): ShellResult =
+    suspend fun shell(
+        command: String,
+        timeoutMs: Long = 30_000L,
+        onLine: (String) -> Unit = {},
+    ): ShellResult =
         withContext(Dispatchers.IO) {
             val m = activeManager()
             Log.d(TAG, "shell: $command")
             val marker = "__ROOTBEER_DONE__"
-            val stream = m.openStream("shell:$command; echo $marker")
+            val openTimeoutMs = minOf(timeoutMs, 15_000L).coerceAtLeast(5_000L)
+            val stream = withTimeout(openTimeoutMs) {
+                runInterruptible(Dispatchers.IO) {
+                    m.openStream("shell:$command; echo $marker:\$?")
+                }
+            }
             val text = try {
-                readUntil(stream, 30_000, marker)
+                readUntilSuspend(stream, timeoutMs, marker)
             } finally {
                 runCatching { stream.close() }
             }
-            val output = text.substringBefore(marker)
+            val markerIdx = text.indexOf(marker)
+            val output: String
+            val exitCode: Int
+            if (markerIdx >= 0) {
+                output = text.substring(0, markerIdx)
+                val after = text.substring(markerIdx + marker.length)
+                exitCode = Regex("^:(-?\\d+)").find(after)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            } else {
+                output = text
+                exitCode = -1
+            }
             output.lineSequence().forEach { line -> if (line.isNotEmpty()) onLine(line) }
-            ShellResult(output)
+            ShellResult(output, exitCode)
         }
 
     suspend fun push(local: File, remotePath: String) = withContext(Dispatchers.IO) {
@@ -371,7 +394,9 @@ class AdbController(context: Context, private val settings: SettingsStore) {
                 if (written != size) {
                     throw IOException("push $temp wrote ${written ?: "?"} of $size bytes")
                 }
-                val moved = shell("mv -f $temp $remotePath 2>&1; echo __rb_mv__=\$?").output
+                val moved = shell(
+                    "mv -f ${shQuote(temp)} ${shQuote(remotePath)} 2>&1; echo __rb_mv__=\$?"
+                ).output
                 if (!moved.contains("__rb_mv__=0")) {
                     throw IOException("push $remotePath could not replace the target: ${moved.trim()}")
                 }
@@ -382,7 +407,7 @@ class AdbController(context: Context, private val settings: SettingsStore) {
             } catch (e: Exception) {
                 last = e
                 Log.w(TAG, "push attempt $attempt failed", e)
-                runCatching { shell("rm -f $temp") }
+                runCatching { shell("rm -f ${shQuote(temp)}") }
                 if (attempt < PUSH_ATTEMPTS) kotlinx.coroutines.delay(700L)
             }
         }
@@ -401,7 +426,7 @@ class AdbController(context: Context, private val settings: SettingsStore) {
         timeoutMs: Long,
     ) {
         val marker = "__ROOTBEER_PUSH_DONE__"
-        val stream = m.openStream("shell:head -c $size > $remotePath; echo $marker rc=\$?")
+        val stream = m.openStream("shell:head -c $size > ${shQuote(remotePath)}; echo $marker rc=\$?")
         val watchdog = Thread({
             try {
                 Thread.sleep(timeoutMs)
@@ -438,20 +463,26 @@ class AdbController(context: Context, private val settings: SettingsStore) {
     }
 
     private suspend fun remoteSize(path: String): Long? = runCatching {
-        shell("stat -c %s $path 2>/dev/null || wc -c < $path").output
+        val q = shQuote(path)
+        shell("stat -c %s $q 2>/dev/null || wc -c < $q").output
             .lineSequence()
             .mapNotNull { it.trim().toLongOrNull() }
             .firstOrNull()
     }.getOrNull()
 
+    private fun shQuote(path: String): String = "'" + path.replace("'", "'\\''") + "'"
+
     suspend fun refresh() {
         val current = _state.value
         if (current !is AdbState.Connected) return
+        val probed = manager ?: return
         val ok = runCatching { shell("id").output.contains("uid=") }.getOrDefault(false)
         if (!ok) {
             connectMutex.withLock {
-                disconnectInternal()
-                _state.value = AdbState.Disconnected
+                if (manager === probed) {
+                    disconnectInternal()
+                    _state.value = AdbState.Disconnected
+                }
             }
         }
     }
@@ -490,7 +521,7 @@ class AdbController(context: Context, private val settings: SettingsStore) {
             }
             Log.i(TAG, "probe: stream opened after ${android.os.SystemClock.elapsedRealtime() - started}ms")
             val text = try {
-                readUntil(stream, 8_000, marker)
+                readUntilSuspend(stream, 8_000, marker)
             } finally {
                 runCatching { stream.close() }
             }
@@ -503,6 +534,33 @@ class AdbController(context: Context, private val settings: SettingsStore) {
             Log.w(TAG, "probe failed after ${android.os.SystemClock.elapsedRealtime() - started}ms", e)
             -1
         }
+    }
+
+    private suspend fun readUntilSuspend(
+        stream: io.github.muntashirakon.adb.AdbStream,
+        timeoutMs: Long,
+        marker: String,
+    ): String {
+        val input = stream.openInputStream()
+        val out = StringBuilder()
+        val buffer = ByteArray(4096)
+        val deadline = android.os.SystemClock.elapsedRealtime() + timeoutMs
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            coroutineContext.ensureActive()
+            val available = runCatching { input.available() }.getOrElse { -1 }
+            if (available < 0) break
+            if (available > 0) {
+                val read = input.read(buffer, 0, minOf(available, buffer.size))
+                if (read < 0) break
+                out.append(String(buffer, 0, read))
+                val idx = out.indexOf(marker)
+                if (idx >= 0 && out.indexOf('\n', idx) >= 0) break
+            } else {
+                if (stream.isClosed) break
+                delay(10)
+            }
+        }
+        return out.toString()
     }
 
     private fun readUntil(stream: io.github.muntashirakon.adb.AdbStream, timeoutMs: Long, marker: String): String {

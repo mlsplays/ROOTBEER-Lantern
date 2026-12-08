@@ -51,6 +51,9 @@ object AiClient {
         val endpoint = endpointFor(config.baseUrl)
         val body = buildBody(config, messages)
         val connection = open(endpoint, config.apiKey, config.stream)
+        val cancelHook = coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { cause ->
+            if (cause != null) runCatching { connection.disconnect() }
+        }
         try {
             connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             val code = connection.responseCode
@@ -66,6 +69,7 @@ object AiClient {
                 content
             }
         } finally {
+            cancelHook?.dispose()
             connection.disconnect()
         }
     }
@@ -212,10 +216,10 @@ object AiClient {
                 // Reasoning models stream their chain of thought separately.
                 // Surface it as progress so a long think never looks like a
                 // stalled request.
-                val reasoning = delta.optString("reasoning")
-                    .ifEmpty { delta.optString("reasoning_content") }
+                val reasoning = delta.optNonNullString("reasoning")
+                    .ifEmpty { delta.optNonNullString("reasoning_content") }
                 if (reasoning.isNotEmpty()) onReasoning(reasoning)
-                val content = delta.optString("content")
+                val content = delta.optNonNullString("content")
                 if (content.isNotEmpty()) {
                     output.append(content)
                     onDelta(content)
@@ -237,10 +241,10 @@ object AiClient {
         }
         val choice = json.optJSONArray("choices")?.optJSONObject(0)
         val message = choice?.optJSONObject("message")
-        val content = message?.optString("content").orEmpty()
+        val content = message?.optNonNullString("content").orEmpty()
         if (content.isBlank()) {
-            val finish = choice?.optString("finish_reason").orEmpty()
-            val reasoning = message?.optString("reasoning").orEmpty()
+            val finish = choice?.optNonNullString("finish_reason").orEmpty()
+            val reasoning = message?.optNonNullString("reasoning").orEmpty()
             if (finish == "length" && reasoning.isNotBlank()) {
                 throw AiException(
                     "The model spent its whole reply on reasoning tokens. Send again " +
@@ -251,6 +255,9 @@ object AiClient {
         }
         return content
     }
+
+    private fun JSONObject.optNonNullString(key: String): String =
+        if (isNull(key)) "" else optString(key, "")
 
     private fun describeHttpError(code: Int, connection: HttpURLConnection): String {
         val detail = runCatching {

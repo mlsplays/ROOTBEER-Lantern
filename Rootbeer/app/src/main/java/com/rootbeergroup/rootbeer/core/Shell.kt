@@ -29,12 +29,12 @@ object Shell {
             // The command needs no stdin; closing it stops `cat`-style reads hanging.
             runCatching { process.outputStream.close() }
 
-            val captured = StringBuilder()
+            val captured = StringBuffer()
             val reader = Thread {
                 runCatching {
                     process.inputStream.bufferedReader().forEachLine { line ->
                         if (captured.length < MAX_CHARS) {
-                            captured.appendLine(line)
+                            captured.append(line).append('\n')
                         }
                     }
                 }
@@ -47,6 +47,7 @@ object Shell {
             if (!finished) {
                 process.destroy()
                 if (!process.waitFor(1, TimeUnit.SECONDS)) process.destroyForcibly()
+                runCatching { process.inputStream.close() }
                 reader.join(1_000)
                 return LocalShellResult(
                     captured.toString().trim(),

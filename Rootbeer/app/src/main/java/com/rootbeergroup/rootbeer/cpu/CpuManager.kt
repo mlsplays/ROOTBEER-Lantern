@@ -156,13 +156,13 @@ class CpuManager(
             append("M=").append(minKhz).append("; ")
             append("X=").append(maxKhz).append("; ")
             append("D=").append(shellQuote(policy.path)).append("; ")
-            // scaling_max_freq rejects a value below the current minimum, so raise
-            // the minimum first when needed, and lower the maximum first otherwise.
+            // scaling_min_freq rejects a value above the current maximum, so raise
+            // the maximum first when M > curMax, and lower the minimum first otherwise.
             append("if [ \"\$M\" -gt \"\$(cat \$D/scaling_max_freq)\" ]; then ")
-            append("echo \$M > \$D/scaling_min_freq && echo \$X > \$D/scaling_max_freq; ")
-            append("else echo \$X > \$D/scaling_max_freq && echo \$M > \$D/scaling_min_freq; fi; ")
+            append("echo \$X > \$D/scaling_max_freq && echo \$M > \$D/scaling_min_freq; ")
+            append("else echo \$M > \$D/scaling_min_freq && echo \$X > \$D/scaling_max_freq; fi; ")
             append("echo \$G > \$D/scaling_governor; ")
-            append("echo \$D/scaling_governor; cat \$D/scaling_min_freq; ")
+            append("cat \$D/scaling_governor; cat \$D/scaling_min_freq; ")
             append("cat \$D/scaling_max_freq; cat \$D/scaling_cur_freq")
         }
         val result = RootOps.runAsRoot(command, timeoutMs = 12_000, adb = adb)
