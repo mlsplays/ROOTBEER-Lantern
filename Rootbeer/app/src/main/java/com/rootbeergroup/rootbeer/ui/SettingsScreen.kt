@@ -22,7 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -47,6 +47,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.rootbeergroup.rootbeer.data.Accent
 import com.rootbeergroup.rootbeer.data.AppSettings
+import com.rootbeergroup.rootbeer.data.DefaultSuPolicy
 import com.rootbeergroup.rootbeer.data.ThemeMode
 import com.rootbeergroup.rootbeer.update.Updater
 
@@ -181,7 +182,7 @@ fun SettingsScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = onOpenWirelessSettings, shape = CircleShape) {
                     Icon(
-                        imageVector = Icons.Rounded.OpenInNew,
+                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                         contentDescription = null,
                         modifier = Modifier.size(15.dp),
                     )
@@ -250,6 +251,97 @@ fun SettingsScreen(
                     onCheckedChange = { checked -> onUpdate { it.copy(keepScreenOn = checked) } },
                 )
             }
+            SettingRow(
+                title = "Auto-reset Magisk Manager UI",
+                description = "Force-stops any pre-root Magisk Manager process after rooting so Superuser & Modules are never greyed out.",
+            ) {
+                Switch(
+                    checked = settings.autoResetMagiskUi,
+                    onCheckedChange = { checked -> onUpdate { it.copy(autoResetMagiskUi = checked) } },
+                )
+            }
+            SettingRow(
+                title = "Root supervisor (guard.sh)",
+                description = "Runs in the background to auto-repair magiskd, /system/bin/su mirror, and app policies.",
+            ) {
+                Switch(
+                    checked = settings.enableSupervisor,
+                    onCheckedChange = { checked -> onUpdate { it.copy(enableSupervisor = checked) } },
+                )
+            }
+            if (settings.enableSupervisor) {
+                Text(
+                    text = "Supervisor duration",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(6, 12, 24).forEach { hours ->
+                        FilterChip(
+                            selected = settings.supervisorHours == hours,
+                            onClick = { onUpdate { it.copy(supervisorHours = hours) } },
+                            label = { Text("${hours}h") },
+                        )
+                    }
+                }
+            }
+            SettingRow(
+                title = "Publish /data/local/tmp/su symlink",
+                description = "Links /data/local/tmp/su to /system/bin/su for native Quest patchers and root tools.",
+            ) {
+                Switch(
+                    checked = settings.publishTmpSuLink,
+                    onCheckedChange = { checked -> onUpdate { it.copy(publishTmpSuLink = checked) } },
+                )
+            }
+            SettingRow(
+                title = "Relax headset LED permissions",
+                description = "Opens /sys/class/leds/{red,green,blue}/brightness so LED mods work without CAP_DAC_OVERRIDE.",
+            ) {
+                Switch(
+                    checked = settings.relaxLedPerms,
+                    onCheckedChange = { checked -> onUpdate { it.copy(relaxLedPerms = checked) } },
+                )
+            }
+            SettingRow(
+                title = "Wait for cold-boot settle (75s)",
+                description = "Waits for Android to settle after a cold boot before running the exploit so system_server stays stable.",
+            ) {
+                Switch(
+                    checked = settings.waitForBootSettle,
+                    onCheckedChange = { checked -> onUpdate { it.copy(waitForBootSettle = checked) } },
+                )
+            }
+            SettingRow(
+                title = "Auto-warm & retry tracefs",
+                description = "Primes tracefs with a read-only probe and retries once if pre-plant discovery fails.",
+            ) {
+                Switch(
+                    checked = settings.autoRetryTracefs,
+                    onCheckedChange = { checked -> onUpdate { it.copy(autoRetryTracefs = checked) } },
+                )
+            }
+            Text(
+                text = "Default policy for unlisted apps",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DefaultSuPolicy.entries.forEach { policy ->
+                    FilterChip(
+                        selected = settings.defaultSuPolicy == policy,
+                        onClick = { onUpdate { it.copy(defaultSuPolicy = policy) } },
+                        label = {
+                            Text(if (policy == DefaultSuPolicy.DENY_SAFE) "Deny (VR safe)" else "Leave default")
+                        },
+                    )
+                }
+            }
+            Text(
+                text = settings.defaultSuPolicy.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
 
         SectionCard(

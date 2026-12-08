@@ -410,12 +410,14 @@ if [ "$FALLBACK" = magisk ]; then
       echo "INSERT OR REPLACE INTO policies(uid,policy,until,logging,notification) VALUES($u,2,0,1,0);" >> "$POLICY_SQL"
   done
   SKIP=" 0 1000 2000 $OWN_UID $MGR_UID "
-  pm list packages -3 -U 2>/dev/null | while read -r pkg uidf; do
-    u=${uidf#uid:}
-    case "$u" in ''|*[!0-9]*) continue ;; esac
-    case "$SKIP" in *" $u "*) continue ;; esac
-    echo "INSERT OR IGNORE INTO policies(uid,policy,until,logging,notification) VALUES($u,1,0,1,0);" >> "$POLICY_SQL"
-  done
+  if [ "${RB_SEED_DENY:-1}" = 1 ]; then
+    pm list packages -3 -U 2>/dev/null | while read -r pkg uidf; do
+      u=${uidf#uid:}
+      case "$u" in ''|*[!0-9]*) continue ;; esac
+      case "$SKIP" in *" $u "*) continue ;; esac
+      echo "INSERT OR IGNORE INTO policies(uid,policy,until,logging,notification) VALUES($u,1,0,1,0);" >> "$POLICY_SQL"
+    done
+  fi
   if [ -s "$POLICY_SQL" ]; then
     timeout -k 2 15 /debug_ramdisk/magisk64 --sqlite "$(cat "$POLICY_SQL")" 2>&1
     echo "magisk_policies=$(timeout -k 2 10 /debug_ramdisk/magisk64 --sqlite 'SELECT count(*) FROM policies' 2>/dev/null)"
@@ -424,7 +426,7 @@ if [ "$FALLBACK" = magisk ]; then
   # already running in the background before magiskd came up, bringing it to the
   # foreground shows Superuser and Modules greyed out even though su works.
   # Force-stop it once here so the next launch cold-starts against live magiskd.
-  if [ -n "$MGR_PKG" ]; then
+  if [ "${RB_RESET_MAGISK_UI:-1}" = 1 ] && [ -n "$MGR_PKG" ]; then
     timeout -k 2 8 am force-stop "$MGR_PKG" 2>/dev/null || true
     echo "magisk_mgr_reset=$MGR_PKG"
   fi
@@ -506,7 +508,9 @@ if [ -n "${APPUID:-}" ]; then
   echo "app_uid_su_link_rc=$link_rc"
   [ "$link_rc" -eq 0 ] && [ "$link_out" = 0 ] && LINK_SU_OK=yes
 fi
-if [ "$FALLBACK" = magisk ] && [ "$LINK_SU_OK" = yes ]; then
+if [ "${RB_PUBLISH_TMP_SU:-1}" != 1 ]; then
+  echo "tmp_su=disabled (setting)"
+elif [ "$FALLBACK" = magisk ] && [ "$LINK_SU_OK" = yes ]; then
   ensure_tmp_su
 else
   echo "tmp_su=skipped (Magisk mirror not app-UID verified)"
@@ -520,7 +524,7 @@ fi
 # attributes and the LEDs stay frozen. Drop to uid 1000, which owns the files,
 # and relax the mode. The vendor light HAL keeps its own open fds and is not
 # affected; mode is restored to 0640 by the kernel on the next boot.
-if [ "$FALLBACK" = magisk ]; then
+if [ "${RB_RELAX_LEDS:-1}" = 1 ] && [ "$FALLBACK" = magisk ]; then
   for led in red green blue; do
     timeout -k 2 8 /data/local/tmp/asuid 1000 /system/bin/chmod 666 "/sys/class/leds/$led/brightness" 2>/dev/null ||
       timeout -k 2 8 /system/bin/su 1000 -c "chmod 666 /sys/class/leds/$led/brightness" 2>/dev/null
@@ -534,13 +538,16 @@ fi
 # installed app also has no policy row and would block on the VR prompt that
 # cannot render. The guard repairs all three for 12 hours without another run
 # of the exploit. It only rebuilds the mirror while magiskd is alive.
-if [ "$DAEMON_STARTED" = yes ] || [ "$FALLBACK" = magisk ]; then
+if [ "${RB_ENABLE_GUARD:-1}" != 1 ]; then
+  echo "daemon_guard=disabled (setting)"
+elif [ "$DAEMON_STARTED" = yes ] || [ "$FALLBACK" = magisk ]; then
   # The APK pushes this asset as guard.sh (RootSession keeps the asset name).
   GUARD=/data/local/tmp/guard.sh
+  GUARD_DUR=$(( ${RB_GUARD_HOURS:-12} * 3600 ))
   if [ -x "$GUARD" ]; then
-    setsid "$GUARD" >/dev/null 2>&1 < /dev/null &
+    setsid "$GUARD" "$GUARD_DUR" >/dev/null 2>&1 < /dev/null &
     DAEMON_GUARD=yes
-    echo "daemon_guard=started"
+    echo "daemon_guard=started (${RB_GUARD_HOURS:-12}h)"
   else
     echo "daemon_guard=missing (asset not staged)"
   fi

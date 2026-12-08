@@ -270,7 +270,7 @@ object AiClient {
             401, 403 -> " Check the API key."
             404 -> " Check the model name. On OpenRouter, free models also need " +
                 "free endpoints enabled in the account's Privacy settings."
-            429 -> " The provider is rate-limiting this key; free models have a daily cap."
+            429 -> " The provider is rate-limiting this model; try Free Models Router or Nemotron 3.5 Lightning in Setup."
             in 500..599 -> " The provider reported a server error."
             else -> ""
         }
@@ -278,5 +278,5 @@ object AiClient {
         return "HTTP $code: $text.$hint"
     }
 
-    private const val USER_AGENT = "ROOTBEER/1.22"
+    private const val USER_AGENT = "ROOTBEER/1.35"
 }

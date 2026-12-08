@@ -1,5 +1,78 @@
 # ROOTBEER changelog
 
+## v1.2.4 — 1.2.3 navigation + 1.35 features (versionCode 26, tag 1.2.4)
+
+- Keeps the 1.2.3 root-first navigation: three fixed bottom tabs (Root, Rooty,
+  Superuser apps), the Lantern root screen with Wireless ADB controls on the
+  first page, and Back always returning to Root.
+- Fixed top-bar ROOTED and ADB shortcuts (and Home's root action) opening a
+  sub-page instead of the Root tab, which left the bottom bar unselected.
+- Rooty's "Restart Magisk Manager" now checks the ADB shell exit code and
+  reports failure instead of always claiming success.
+- Includes the 1.31/1.35 source: Magisk Doctor & 1-tap repair, Magisk Modules,
+  root settings, Rooty overhaul, Frida log tools, and silent root/ADB OTA
+  installs.
+- OTA now points at `mlsplays/ROOTBEER-Lantern`, the same repo this release is
+  published on; the stale `SonaCreator216/Rootbeer-Updates` labels in the Root
+  and Tools update cards were corrected too.
+- Fixed the updater picking an old release: GitHub's `/releases/latest` is
+  sticky and still returned `1.12.2.2` after newer releases were published, so
+  the app kept offering that older build as an update. It now scans the release
+  list and uses the most recently published release that has an APK.
+- The updater now refuses in-place downgrades. Previously a release with a
+  lower versionCode (for example the old `1.12.2.2` tag, which sorts above
+  `1.2.4`) could be silently installed over a newer build with `pm install -d`.
+- The published 1.31 and 1.35 APKs were debug-signed, so they cannot update in
+  place. Uninstall the old 1.31/1.35 build once, then install 1.2.4.
+- Note: the `1.2.4` tag sorts below `1.35`, so 1.35 installs are not offered
+  this build by the updater and need a manual install.
+
+## v1.35 — Magisk Doctor, Magisk Modules, 8 new Root Settings, Rooty overhaul & Frida log tools
+
+- **Magisk Doctor & 1-Tap Repair (`MagiskDoctor`, `MagiskDoctorScreen`)**
+  - Added a live 10-point Root & Magisk health audit checking SELinux mode,
+    `rb_daemon`, `magiskd`, `librootbeer_su.so` shim, `/system/bin/su` inode
+    match against running `magiskd`, `magisk.db` writeability, Magisk Manager
+    staleness vs `magiskd`, app-UID `su`, `/data/local/tmp/su`, and `guard.sh`.
+  - Added 1-tap **Repair Root & Magisk** to automatically fix `magisk.db`
+    permissions (`0600`), re-stage `/debug_ramdisk/stub.apk`, restart wedged or
+    unshimmed `magiskd`, rebuild stale `/system/bin/su` mirrors via `submount`,
+    seed Allow policies + global mount namespace, reset stale Magisk Manager,
+    and re-arm `guard.sh` without re-running the kernel exploit.
+  - Added a direct **Zygisk toggle** inside Magisk Doctor that reads and writes
+    `settings.zygisk` cleanly in `magisk.db`.
+- **Magisk Modules Manager (`MagiskModulesScreen`)**
+  - Lists installed modules from `/data/adb/modules/*` with `module.prop`
+    metadata, enable/disable Switches (`disable`), and mark/cancel removal
+    (`remove`).
+- **8 New Root Settings (`SettingsStore`, `SettingsScreen`, `RootSession`, `session.sh`)**
+  - **Auto-reset Magisk Manager UI** (`RB_RESET_MAGISK_UI`)
+  - **Root supervisor (`guard.sh`) toggle + `6h`/`12h`/`24h` duration picker** (`RB_ENABLE_GUARD`, `RB_GUARD_HOURS`)
+  - **Publish `/data/local/tmp/su` symlink** (`RB_PUBLISH_TMP_SU`)
+  - **Relax headset LED permissions** (`RB_RELAX_LEDS`)
+  - **Wait for cold-boot settle (75s)** (`waitForBootSettle`)
+  - **Auto-warm & retry tracefs** (`autoRetryTracefs`)
+  - **Default policy for unlisted apps** (`Deny (VR safe)` vs `Leave default`, `RB_SEED_DENY`)
+  - Root sessions now record start/success/failure events in `ActivityLog` for
+    Operation History.
+- **Rooty AI Fixes & 6 New Actions (`Rooty.kt`, `AiScreen.kt`, `AiClient.kt`)**
+  - Fixed `RootyListener` infinite restart loops on `ERROR_RECOGNIZER_BUSY` /
+    `ERROR_CLIENT` by clearing pending callbacks and recreating wedged
+    `SpeechRecognizer` instances.
+  - Fixed `AiScreen` resurrecting cleared/deleted chats during streaming, fixed
+    `rootyStatus()` ignoring `RootSession.state.rooted`, and injected live
+    headset/ADB/root context into Rooty's system prompt.
+  - Added 6 new local Rooty actions (31 total): `open magisk doctor`,
+    `open magisk modules`, `open root shell`, `open power controls`,
+    `restart magisk`, and `open magisk`.
+  - Improved HTTP 429 rate-limit guidance in `AiClient`.
+- **Frida Service Log Improvements (`FridaScreen`, `FridaManager`)**
+  - Added a **Clear** button for `/data/local/tmp/frida-server.log`, a filter
+    toggle to hide `[log] access blocked:` root-hiding noise, and an info note
+    clarifying that those lines come from a patched `frida-server` binary.
+- **Unit Tests**
+  - Added `MagiskDoctorTest` and expanded `RootyParserTest` for all 31 actions.
+
 ## v1.2.3 — root-first navigation, 3 tabs (versionCode 24, tag 1.2.3)
 
 - Easy navigation is now fixed: the bottom bar has exactly three tabs — Root,

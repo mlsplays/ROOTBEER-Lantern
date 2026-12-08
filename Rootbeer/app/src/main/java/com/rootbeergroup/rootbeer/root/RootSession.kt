@@ -5,6 +5,8 @@ import android.os.Build
 import android.util.Log
 import com.rootbeergroup.rootbeer.adb.AdbController
 import com.rootbeergroup.rootbeer.adb.AdbState
+import com.rootbeergroup.rootbeer.core.ActivityLog
+import com.rootbeergroup.rootbeer.data.DefaultSuPolicy
 import com.rootbeergroup.rootbeer.data.RootPayload
 import com.rootbeergroup.rootbeer.data.SettingsStore
 import kotlinx.coroutines.CancellationException
@@ -31,6 +33,7 @@ class RootSession(
     private val context: Context,
     private val adb: AdbController,
     private val settings: SettingsStore,
+    private val activity: ActivityLog? = null,
 ) {
     enum class Phase { IDLE, ROOTING, DONE, FAILED }
 
@@ -290,6 +293,11 @@ class RootSession(
      * The guard's own lock makes this idempotent.
      */
     private suspend fun ensureSupervisor() {
+        val live = settings.state.value
+        if (!live.enableSupervisor) {
+            log("INFO", "Root supervisor disabled in Root settings")
+            return
+        }
         val guard = runCatching {
             stagePayload().firstOrNull { it.name == "guard.sh" }
         }.getOrNull()
@@ -297,12 +305,13 @@ class RootSession(
             log("WARN", "guard.sh is missing from the APK payload")
             return
         }
+        val durationSec = live.supervisorHours.coerceIn(1, 48) * 3600
         // A supervisor problem must never turn an already-working root into a
         // failed session, so the whole arm path is best-effort.
         val running = runCatching {
             adb.push(guard, "/data/local/tmp/guard.sh")
             adb.shell("chmod 755 /data/local/tmp/guard.sh")
-            val start = "setsid /data/local/tmp/guard.sh >/dev/null 2>&1 </dev/null &"
+            val start = "setsid /data/local/tmp/guard.sh $durationSec >/dev/null 2>&1 </dev/null &"
             runCatching {
                 adb.shell("timeout -k 2 10 /data/local/tmp/rb_su -c '$start' 2>&1")
             }
@@ -318,7 +327,7 @@ class RootSession(
             false
         }
         if (running) {
-            log("OK", "Root supervisor armed for 12 hours")
+            log("OK", "Root supervisor armed for ${live.supervisorHours} hours")
         } else {
             log(
                 "WARN",
@@ -437,6 +446,32 @@ class RootSession(
                     "Payload: ${target.label} · ${target.device} (${target.codename}) · " +
                         if (requested == RootPayload.AUTO) "auto" else "selected"
                 )
+                // Pre-flight kernel & firmware compatibility check before staging
+                // payload assets so Quest 3 / Quest 3S users on patched or
+                // unverified kernels get an immediate, clear diagnosis instead of
+                // waiting for a raw KERNEL_MISMATCH failure.
+                val kernelRelease = runCatching {
+                    adb.shell("uname -r 2>/dev/null").output.trim()
+                }.getOrDefault("")
+                val osBuild = runCatching {
+                    adb.shell("getprop ro.build.version.incremental 2>/dev/null").output.trim()
+                }.getOrDefault("")
+                log("INFO", "Device kernel: ${kernelRelease.ifBlank { "?" }} · OS build: ${osBuild.ifBlank { "?" }}")
+                if (osBuild in PATCHED_OS_BUILDS) {
+                    throw RootFailure(
+                        "Unsupported patched firmware detected (${target.device}, build $osBuild, " +
+                            "kernel ${kernelRelease.ifBlank { "?" }}). Meta patched CVE-2026-98260 " +
+                            "in this update; Lantern cannot safely root it."
+                    )
+                }
+                if (kernelRelease.isNotBlank() && kernelRelease !in SUPPORTED_KERNELS) {
+                    throw RootFailure(
+                        "Kernel mismatch on ${target.device} (${target.codename}): running " +
+                            "'$kernelRelease' (OS build ${osBuild.ifBlank { "?" }}), but Lantern is " +
+                            "calibrated only for ${SUPPORTED_KERNELS.joinToString(" or ")}. " +
+                            "Refusing to run against unverified kernel addresses to prevent a kernel panic."
+                    )
+                }
                 _state.update { it.copy(progress = "Staging ${target.label}…") }
                 val payload = stagePayload()
                 val chosen = payload.firstOrNull { it.name == target.asset }
@@ -488,7 +523,11 @@ class RootSession(
                 }
 
                 _state.update { it.copy(progress = "Running the exploit…") }
-                waitForSystemSettled()
+                if (s.waitForBootSettle) {
+                    waitForSystemSettled()
+                } else {
+                    log("WARN", "Boot settle wait skipped (disabled in Root settings)")
+                }
                 runExploit()
             }
 
@@ -688,11 +727,23 @@ class RootSession(
                     },
                 )
             }
+            activity?.record(
+                "ROOT",
+                if (finalProbe.viaDaemon) "Root active (daemon)" else "Root active (Magisk)",
+                if (softRebooted) "Verified after soft reboot" else "SELinux ${finalProbe.mode}",
+                ok = true,
+            )
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
             Log.e(TAG, "root flow failed", t)
             log("ERR", t.message ?: t.javaClass.simpleName)
+            activity?.record(
+                "ROOT",
+                "Root session failed",
+                (t.message ?: t.javaClass.simpleName).take(140),
+                ok = false,
+            )
             _state.update {
                 it.copy(
                     phase = Phase.FAILED,
@@ -749,19 +800,25 @@ class RootSession(
      * `ids` probe and retry the launch a bounded number of times.
      */
     private suspend fun runExploit() {
-        warmUpTracefs()
+        val retryEnabled = settings.state.value.autoRetryTracefs
+        val maxAttempts = if (retryEnabled) EXPLOIT_ATTEMPTS else 1
+        if (retryEnabled) {
+            warmUpTracefs()
+        } else {
+            log("INFO", "Tracefs warm-up skipped (auto-retry disabled in Root settings)")
+        }
         var attempt = 1
         while (true) {
             val retry = launchAndWatch(attempt)
             if (retry == null) return
-            if (attempt >= EXPLOIT_ATTEMPTS) {
+            if (attempt >= maxAttempts) {
                 throw RootFailure(
-                    "$retry Tracefs did not initialise after $EXPLOIT_ATTEMPTS attempts; " +
+                    "$retry Tracefs did not initialise after $maxAttempts attempt(s); " +
                         "reboot the headset and try again."
                 )
             }
             attempt++
-            log("WARN", "Exploit exited before planting; retrying ($attempt/$EXPLOIT_ATTEMPTS)…")
+            log("WARN", "Exploit exited before planting; retrying ($attempt/$maxAttempts)…")
             waitForTimerExit()
             delay(5_000)
         }
@@ -886,8 +943,18 @@ class RootSession(
         // Wrap the payload so its real exit status is recorded. The wrapper is
         // only a session leader: the payload itself still parks on purpose
         // after a plant, so a logged rc means the run ended without a session.
+        val live = settings.state.value
+        val envExports = listOf(
+            "RB_ENABLE_GUARD=${if (live.enableSupervisor) 1 else 0}",
+            "RB_GUARD_HOURS=${live.supervisorHours.coerceIn(1, 48)}",
+            "RB_RESET_MAGISK_UI=${if (live.autoResetMagiskUi) 1 else 0}",
+            "RB_PUBLISH_TMP_SU=${if (live.publishTmpSuLink) 1 else 0}",
+            "RB_RELAX_LEDS=${if (live.relaxLedPerms) 1 else 0}",
+            "RB_SEED_DENY=${if (live.defaultSuPolicy == DefaultSuPolicy.DENY_SAFE) 1 else 0}",
+        ).joinToString(" ")
         val started = adb.shell(
-            "setsid sh -c '/data/local/tmp/timer caps run /data/local/tmp/session.sh; " +
+            "setsid sh -c 'export $envExports; " +
+                "/data/local/tmp/timer caps run /data/local/tmp/session.sh; " +
                 "echo exploit_rc=\$?' " +
                 ">/data/local/tmp/rootbeer_exploit.log 2>&1 < /dev/null & " +
                 "sleep 2; echo started:$!"
@@ -1156,9 +1223,11 @@ class RootSession(
             // `am start` exits 0 even when the spatial window placement times
             // out, so its exit code is NOT a success signal here.
             appendLine("sleep $delaySeconds")
-            // Magisk Manager caches root status at process startup; force-stop
-            // any pre-root instance so the launch cold-starts against live magiskd.
-            appendLine("am force-stop '$pkg' 2>/dev/null || true")
+            if (settings.state.value.autoResetMagiskUi) {
+                // Magisk Manager caches root status at process startup; force-stop
+                // any pre-root instance so the launch cold-starts against live magiskd.
+                appendLine("am force-stop '$pkg' 2>/dev/null || true")
+            }
             appendLine("i=0")
             appendLine("while [ \"\$i\" -lt 180 ]; do")
             appendLine("  echo \"[\$(date '+%H:%M:%S')] attempt \$i\"")
@@ -1214,7 +1283,7 @@ class RootSession(
 
     private fun appVersion(): String = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName
-    }.getOrNull().orEmpty().ifBlank { "1.30" }
+    }.getOrNull().orEmpty().ifBlank { "1.2.4" }
 
     /** Reads session.log plus only the new bytes of the tmpfs fallback log. */
     private suspend fun readSessionLogs(fallbackOffset: Long): String = runCatching {
@@ -1273,6 +1342,15 @@ class RootSession(
          * Printed by the exploit before it spawns a child, sprays, or plants.
          * Seeing one of these with no session output means a relaunch is safe.
          */
+        val SUPPORTED_KERNELS = setOf(
+            "5.10.252-g6deb404545b9",
+            "5.10.252-g5f77d6a0d7d3",
+        )
+        val PATCHED_OS_BUILDS = setOf(
+            "53145330034700520", // Quest 3 Dec 2026 patched build
+            "4183210022500610",  // Quest 3S Dec 2026 patched build
+        )
+
         private val PRE_PLANT_FAILURES = listOf(
             "event id discovery failed",
             "trace event id probe failed",

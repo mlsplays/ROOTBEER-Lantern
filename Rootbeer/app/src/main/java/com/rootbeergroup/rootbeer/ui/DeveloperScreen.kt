@@ -15,14 +15,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.FactCheck
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeveloperMode
-import androidx.compose.material.icons.rounded.FactCheck
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Lightbulb
-import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -180,7 +180,7 @@ private fun DocsTab() {
         CardHeader(
             "Architecture",
             "One Compose activity, engines kept out of the UI",
-            icon = Icons.Rounded.MenuBook,
+            icon = Icons.AutoMirrored.Rounded.MenuBook,
         )
         DocLine("core", "DeviceSnapshot, RootOps, Shell and ActivityLog. Read-only device facts " +
             "and the durable operation history.")
@@ -275,7 +275,7 @@ private fun ValidatorTab(
         CardHeader(
             "Package metadata validator",
             "Pick an APK. Android parses it; ROOTBEER reports what it actually contains.",
-            icon = Icons.Rounded.FactCheck,
+            icon = Icons.AutoMirrored.Rounded.FactCheck,
         )
         OutlinedButton(onClick = onPick, enabled = !importing) {
             if (importing) {
@@ -304,7 +304,7 @@ private fun ValidatorTab(
                 CardHeader(
                     archive.label.ifBlank { "Package" },
                     archive.packageName,
-                    icon = Icons.Rounded.FactCheck,
+                    icon = Icons.AutoMirrored.Rounded.FactCheck,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     StatusPill(
@@ -461,7 +461,7 @@ private fun CommunityTab(
         ActionRow(
             "Read the submission guidelines",
             "Versioning, signing and compatibility requirements",
-            Icons.Rounded.MenuBook,
+            Icons.AutoMirrored.Rounded.MenuBook,
             onClick = { guidelinesOpen = !guidelinesOpen },
         )
         if (guidelinesOpen) {

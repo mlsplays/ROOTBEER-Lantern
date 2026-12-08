@@ -425,6 +425,19 @@ class FridaManager(
         }
     }
 
+    suspend fun clearLog(): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val backend = bestBackend()
+            val cmd = ": > /data/local/tmp/$remoteName.log 2>/dev/null; chmod 666 /data/local/tmp/$remoteName.log 2>/dev/null"
+            if (backend != null) {
+                adb.shell("timeout -k 2 8 ${backend.command} '$cmd' 2>&1")
+            } else {
+                adb.shell("timeout -k 2 8 sh -c '$cmd' 2>&1")
+            }
+            true
+        }.getOrDefault(false)
+    }
+
     fun deviceArchFor(abi: String): ElfArch = when {
         abi.contains("arm64") -> ElfArch.ARM64
         abi.startsWith("arm") -> ElfArch.ARM

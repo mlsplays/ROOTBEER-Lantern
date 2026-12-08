@@ -144,8 +144,8 @@ object DeviceInfo {
 
     private fun volumeOf(label: String, path: String, removable: Boolean): StorageVolume {
         val stat = runCatching { StatFs(path) }.getOrNull()
-        val total = stat?.blockCount?.let { it * stat.blockSizeLong } ?: 0L
-        val free = stat?.availableBlocks?.let { it * stat.blockSizeLong } ?: 0L
+        val total = stat?.let { it.blockCountLong * it.blockSizeLong } ?: 0L
+        val free = stat?.let { it.availableBlocksLong * it.blockSizeLong } ?: 0L
         return StorageVolume(label, path, total, free, removable)
     }
 

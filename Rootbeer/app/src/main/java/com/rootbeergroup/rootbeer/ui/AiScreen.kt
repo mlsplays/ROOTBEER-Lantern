@@ -27,16 +27,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
-import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.VolumeOff
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -117,6 +117,7 @@ fun AiScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val deletedThreadIds = remember { mutableSetOf<String>() }
     val speaker = remember { RootySpeaker(context) }
     val conversations by app.conversations.state.collectAsState()
     var tab by remember { mutableStateOf(AiTab.CHAT) }
@@ -190,11 +191,21 @@ fun AiScreen(
             val history = messages.dropLast(1)
             val buffer = StringBuilder()
             try {
+                val liveDeviceContext = buildString {
+                    val adb = app.adb.state.value
+                    val rooted = app.rootSession.state.value.rooted || app.rootStatus.value?.available == true
+                    append("Live headset context: ")
+                    append("model=${android.os.Build.MODEL} (${android.os.Build.DEVICE}), ")
+                    append("Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT}), ")
+                    append("ADB=${if (adb is AdbState.Connected) "connected" else "disconnected"}, ")
+                    append("root=${if (rooted) "active" else "not active"}.")
+                }
                 val config = AiConfig(
                     baseUrl = AI_BASE_URL,
                     apiKey = app.aiKeys.load(),
                     model = settings.aiModel,
-                    systemPrompt = settings.aiSystemPrompt + "\n\n" + RootyParser.promptGuide(),
+                    systemPrompt = settings.aiSystemPrompt + "\n\n" +
+                        liveDeviceContext + "\n\n" + RootyParser.promptGuide(),
                     temperature = settings.aiTemperature,
                     stream = settings.aiStream,
                 )
@@ -233,14 +244,18 @@ fun AiScreen(
                 val text = buffer.toString()
                 val finalMessages = if (text.isBlank()) history
                 else history + ChatMessage("assistant", text)
-                persist(finalMessages, threadId)
+                if (threadId !in deletedThreadIds) {
+                    persist(finalMessages, threadId)
+                }
                 if (activeRequest === request) {
                     activeRequest = null
-                    conversationId = threadId
-                    messages = finalMessages
+                    if (threadId !in deletedThreadIds) {
+                        conversationId = threadId
+                        messages = finalMessages
+                    }
                     streaming = false
                 }
-                if (isActive) {
+                if (isActive && threadId !in deletedThreadIds) {
                     if (text.isNotBlank()) speak(text)
                     else error?.let { speak("The assistant failed: $it") }
                 }
@@ -255,7 +270,8 @@ fun AiScreen(
             is AdbState.Connecting -> "ADB is connecting"
             else -> "ADB is not connected"
         }
-        val rootText = if (app.rootStatus.value?.available == true) "Root is active" else "Root is not active"
+        val rooted = app.rootSession.state.value.rooted || app.rootStatus.value?.available == true
+        val rootText = if (rooted) "Root is active" else "Root is not active"
         val model = settings.aiModel.ifBlank { DEFAULT_FREE_MODEL }
         return "$rootText. $adbText. The model is $model."
     }
@@ -270,14 +286,17 @@ fun AiScreen(
             RootyAction.NEW_CHAT -> {
                 job?.cancel()
                 activeRequest = null
+                streaming = false
                 messages = emptyList()
                 conversationId = null
                 error = null
                 speak(action.spoken)
             }
             RootyAction.CLEAR_CHAT -> {
+                conversationId?.let { deletedThreadIds += it }
                 job?.cancel()
                 activeRequest = null
+                streaming = false
                 conversationId?.let { app.conversations.delete(it) }
                 messages = emptyList()
                 conversationId = null
@@ -501,6 +520,7 @@ fun AiScreen(
                                 menuOpen = false
                                 job?.cancel()
                                 activeRequest = null
+                                streaming = false
                                 messages = emptyList()
                                 conversationId = null
                                 error = null
@@ -521,6 +541,7 @@ fun AiScreen(
                                     menuOpen = false
                                     job?.cancel()
                                     activeRequest = null
+                                    streaming = false
                                     conversationId = conversation.id
                                     messages = conversation.messages
                                     error = null
@@ -528,11 +549,16 @@ fun AiScreen(
                                 trailingIcon = {
                                     IconButton(
                                         onClick = {
-                                            app.conversations.delete(conversation.id)
+                                            deletedThreadIds += conversation.id
                                             if (conversation.id == conversationId) {
+                                                job?.cancel()
+                                                activeRequest = null
+                                                streaming = false
                                                 conversationId = null
                                                 messages = emptyList()
+                                                error = null
                                             }
+                                            app.conversations.delete(conversation.id)
                                         },
                                     ) {
                                         Icon(
@@ -573,9 +599,9 @@ fun AiScreen(
                 ) {
                     Icon(
                         imageVector = if (settings.rootySpeakReplies) {
-                            Icons.Rounded.VolumeUp
+                            Icons.AutoMirrored.Rounded.VolumeUp
                         } else {
-                            Icons.Rounded.VolumeOff
+                            Icons.AutoMirrored.Rounded.VolumeOff
                         },
                         contentDescription = if (settings.rootySpeakReplies) {
                             "Mute Rooty's spoken replies"
@@ -731,7 +757,7 @@ fun AiScreen(
                     }
                 } else {
                     IconButton(onClick = { send() }, enabled = input.isNotBlank()) {
-                        Icon(Icons.Rounded.Send, contentDescription = "Send")
+                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send")
                     }
                 }
             }

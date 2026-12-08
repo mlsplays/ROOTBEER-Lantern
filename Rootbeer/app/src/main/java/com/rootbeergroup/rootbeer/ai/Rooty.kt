@@ -153,6 +153,36 @@ enum class RootyAction(
         "",
         listOf("show me the status", "show status", "what is the status", "device status", "status"),
     ),
+    ROOT_SHELL(
+        "Open Root Shell",
+        "Opening Root Shell.",
+        listOf("open root shell", "root shell", "open terminal", "shell"),
+    ),
+    POWER_CONTROLS(
+        "Open Power & Magisk",
+        "Opening Power and Magisk controls.",
+        listOf("open power controls", "power controls", "power and magisk", "power menu"),
+    ),
+    MAGISK_DOCTOR(
+        "Open Magisk Doctor",
+        "Opening Magisk Doctor.",
+        listOf("open magisk doctor", "magisk doctor", "repair magisk", "fix magisk", "check magisk"),
+    ),
+    MAGISK_MODULES(
+        "Open Magisk Modules",
+        "Opening Magisk Modules.",
+        listOf("open magisk modules", "magisk modules", "show modules", "manage modules"),
+    ),
+    RESTART_MAGISK(
+        "Restart Magisk Manager",
+        "Restarting Magisk Manager.",
+        listOf("restart magisk", "refresh magisk", "reset magisk"),
+    ),
+    OPEN_MAGISK(
+        "Open Magisk",
+        "Opening Magisk.",
+        listOf("open magisk", "launch magisk"),
+    ),
     HELP(
         "Help",
         "",
@@ -266,6 +296,7 @@ class RootySpeaker(context: Context) {
     private var tts: TextToSpeech? = null
     private var ready = false
     private var failed = false
+    private var destroyed = false
     private var speaking = false
     private var shutdownPending = false
     private var pending: String? = null
@@ -294,33 +325,42 @@ class RootySpeaker(context: Context) {
         initWatchdog = timeout
         handler.postDelayed(timeout, 6_000)
         tts = TextToSpeech(context.applicationContext) { status ->
-            initWatchdog?.let { handler.removeCallbacks(it) }
-            initWatchdog = null
-            ready = status == TextToSpeech.SUCCESS
-            failed = !ready
-            if (ready) {
-                runCatching { tts?.language = Locale.US }
-                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) {
-                        if (utteranceId == currentId() && completedGeneration != generation) {
-                            watchdog?.let { handler.removeCallbacks(it) }
-                            watchdog = null
-                            speaking = true
+            handler.post {
+                if (destroyed) {
+                    runCatching { tts?.shutdown() }
+                    tts = null
+                    return@post
+                }
+                initWatchdog?.let { handler.removeCallbacks(it) }
+                initWatchdog = null
+                ready = status == TextToSpeech.SUCCESS
+                failed = !ready
+                if (ready) {
+                    runCatching { tts?.language = Locale.US }
+                    tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {
+                            handler.post {
+                                if (!destroyed && utteranceId == currentId() &&
+                                    completedGeneration != generation
+                                ) {
+                                    watchdog?.let { handler.removeCallbacks(it) }
+                                    watchdog = null
+                                    speaking = true
+                                }
+                            }
                         }
-                    }
 
-                    override fun onDone(utteranceId: String?) = complete(utteranceId)
+                        override fun onDone(utteranceId: String?) = complete(utteranceId)
 
-                    override fun onError(utteranceId: String?) = complete(utteranceId)
+                        override fun onError(utteranceId: String?) = complete(utteranceId)
 
-                    override fun onStop(utteranceId: String?, interrupted: Boolean) =
-                        complete(utteranceId)
-                })
-                pending?.let { speakNow(it) }
-                pending = null
-            } else {
-                pending = null
-                handler.post {
+                        override fun onStop(utteranceId: String?, interrupted: Boolean) =
+                            complete(utteranceId)
+                    })
+                    pending?.let { speakNow(it) }
+                    pending = null
+                } else {
+                    pending = null
                     onUnavailable?.invoke()
                     onDone?.invoke()
                 }
@@ -360,6 +400,7 @@ class RootySpeaker(context: Context) {
     }
 
     fun shutdown() {
+        destroyed = true
         shutdownPending = false
         speaking = false
         pending = null
@@ -556,17 +597,26 @@ class RootyListener(
 
             override fun onError(error: Int) {
                 listening = false
+                handler.removeCallbacksAndMessages(null)
                 errorText(error)?.let(onStatus)
                 if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
                     handsFree = false
                     onStopped()
                     return
                 }
+                if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                    error == SpeechRecognizer.ERROR_CLIENT
+                ) {
+                    runCatching { recognizer?.cancel() }
+                    runCatching { recognizer?.destroy() }
+                    recognizer = null
+                }
                 scheduleRestart()
             }
 
             override fun onResults(results: Bundle?) {
                 listening = false
+                handler.removeCallbacksAndMessages(null)
                 deliver(results, final = true)
                 scheduleRestart()
             }

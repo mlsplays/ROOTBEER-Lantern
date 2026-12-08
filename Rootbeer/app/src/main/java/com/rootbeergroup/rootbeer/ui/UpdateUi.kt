@@ -12,7 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -83,6 +83,11 @@ fun UpdateStatus(
             }
 
             is Updater.State.UpToDate -> {
+                val summary = if (Updater.normalizeVersion(state.current) == Updater.normalizeVersion(state.latest)) {
+                    "You are on the latest build (V${state.current})."
+                } else {
+                    "Installed V${state.current} (ahead of GitHub latest V${state.latest})."
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -94,7 +99,7 @@ fun UpdateStatus(
                         modifier = Modifier.size(17.dp),
                     )
                     Text(
-                        text = "You are on the latest build (V${state.current}).",
+                        text = summary,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -239,7 +244,7 @@ fun UpdateStatus(
                     }
                     TextButton(onClick = onOpenReleases) {
                         Icon(
-                            imageVector = Icons.Rounded.OpenInNew,
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                             contentDescription = null,
                             modifier = Modifier.size(15.dp),
                         )

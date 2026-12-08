@@ -12,16 +12,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.FactCheck
 import androidx.compose.material.icons.rounded.Archive
-import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Extension
-import androidx.compose.material.icons.rounded.FactCheck
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SdStorage
@@ -76,7 +77,7 @@ private enum class ToolPage(val label: String, val subtitle: String, val icon: I
     PACKAGES("Package inspector", "Manifest, signer, ABIs and sizes", Icons.Rounded.Extension),
     STORAGE("Storage overview", "Volumes, app data and the largest APKs", Icons.Rounded.SdStorage),
     BACKUPS("Backup manager", "Restore or delete local package backups", Icons.Rounded.Archive),
-    COMPAT("Compatibility checker", "What this device supports right now", Icons.Rounded.FactCheck),
+    COMPAT("Compatibility checker", "What this device supports right now", Icons.AutoMirrored.Rounded.FactCheck),
     DIAGNOSTICS("Diagnostic report", "Collect and export a report", Icons.Rounded.BugReport),
     FRIDA("Frida server", "Authorized debugging service", Icons.Rounded.BugReport),
     UPDATE("Update center", "Release channel and integrity", Icons.Rounded.SystemUpdate),
@@ -89,6 +90,8 @@ fun ToolsScreen(
     adbState: AdbState,
     rootStateRooted: Boolean,
     updateState: Updater.State,
+    onOpenDoctor: () -> Unit,
+    onOpenModules: () -> Unit,
     onOpenShell: () -> Unit,
     onOpenPower: () -> Unit,
     onCheckUpdate: () -> Unit,
@@ -114,6 +117,18 @@ fun ToolsScreen(
                     title = "Tools",
                     subtitle = "Root utilities, device facts, and diagnostics.",
                     icon = Icons.Rounded.Folder,
+                )
+                ActionRow(
+                    title = "Magisk Doctor",
+                    subtitle = "10-point live root & Magisk health audit, 1-tap repair, and Zygisk toggle",
+                    icon = Icons.Rounded.HealthAndSafety,
+                    onClick = onOpenDoctor,
+                )
+                ActionRow(
+                    title = "Magisk Modules",
+                    subtitle = "Enable, disable, or mark installed Magisk modules for removal",
+                    icon = Icons.Rounded.Extension,
+                    onClick = onOpenModules,
                 )
                 ActionRow(
                     title = "Root shell",
@@ -149,7 +164,7 @@ fun ToolsScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = { page = null }) {
-                Icon(Icons.Rounded.ArrowBack, contentDescription = "Back to tools")
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to tools")
             }
             Text(
                 text = current.label,
@@ -569,7 +584,7 @@ private fun CompatPage(
             CardHeader(
                 "Compatibility",
                 "Each line is a real check against this device.",
-                icon = Icons.Rounded.FactCheck,
+                icon = Icons.AutoMirrored.Rounded.FactCheck,
             )
             checks.forEach { (label, value, ok) ->
                 Row(

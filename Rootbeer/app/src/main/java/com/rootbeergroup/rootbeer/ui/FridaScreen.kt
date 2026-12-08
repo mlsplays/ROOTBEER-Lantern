@@ -68,6 +68,7 @@ fun FridaScreen(
     var pickedArch by remember { mutableStateOf(ElfArch.UNKNOWN) }
     var expected by remember { mutableStateOf("") }
     var confirmInstall by remember { mutableStateOf(false) }
+    var hideCloakLogs by remember { mutableStateOf(true) }
 
     suspend fun refresh() {
         loading = true
@@ -283,17 +284,66 @@ fun FridaScreen(
         }
 
         BeerCard {
-            CardHeader("Service log", "Last lines written by frida-server on the device.")
-            val log = current?.logTail.orEmpty()
-            if (log.isBlank()) {
+            CardHeader(
+                title = "Service log",
+                subtitle = "Last lines written by frida-server on the device.",
+                trailing = {
+                    if (connected && !current?.logTail.isNullOrBlank()) {
+                        TextButton(
+                            onClick = {
+                                scope.launch {
+                                    app.frida.clearLog()
+                                    refresh()
+                                    snackbarHostState.showSnackbar("Frida log cleared")
+                                }
+                            },
+                        ) {
+                            Text("Clear")
+                        }
+                    }
+                },
+            )
+            val rawLog = current?.logTail.orEmpty()
+            val hasCloakLines = rawLog.contains("[log] access blocked:")
+            if (hasCloakLines) {
+                NoteBanner(
+                    "“[log] access blocked:” lines come from a patched frida-server hiding " +
+                        "su/Magisk/Frida paths from target apps — this is normal root-hiding " +
+                        "output, not a Rootbeer error.",
+                    NoteTone.INFO,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = hideCloakLogs, onCheckedChange = { hideCloakLogs = it })
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        "Hide “[log] access blocked:” lines",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+            val displayLog = if (hideCloakLogs && hasCloakLines) {
+                rawLog.lineSequence()
+                    .filterNot { it.trimStart().startsWith("[log] access blocked:") }
+                    .joinToString("\n")
+                    .trim()
+            } else {
+                rawLog
+            }
+            if (rawLog.isBlank()) {
                 EmptyState(
                     Icons.Rounded.BugReport,
                     "No log yet",
                     "The server writes to /data/local/tmp/frida-server.log when started.",
                 )
+            } else if (displayLog.isBlank()) {
+                Text(
+                    text = "Only root-hiding “[log] access blocked:” lines were logged. Toggle off the filter above to view them.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             } else {
                 Text(
-                    text = log,
+                    text = displayLog,
                     fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.bodySmall,
                 )

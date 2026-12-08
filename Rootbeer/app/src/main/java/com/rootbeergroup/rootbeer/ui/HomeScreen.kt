@@ -14,6 +14,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.DeveloperMode
 import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Security
@@ -62,6 +63,8 @@ fun HomeScreen(
     updateState: Updater.State,
     onNavigate: (Dest) -> Unit,
     onOpenRootFlow: () -> Unit,
+    onOpenDoctor: () -> Unit,
+    onOpenModules: () -> Unit,
     onOpenShell: () -> Unit,
     onOpenPower: () -> Unit,
     onOpenRootApps: () -> Unit,
@@ -142,6 +145,22 @@ fun HomeScreen(
                     icon = Icons.Rounded.Terminal,
                     modifier = Modifier.weight(1f),
                     onClick = onOpenShell,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                QuickTile(
+                    title = "Magisk Doctor",
+                    subtitle = "health & repair",
+                    icon = Icons.Rounded.HealthAndSafety,
+                    modifier = Modifier.weight(1f),
+                    onClick = onOpenDoctor,
+                )
+                QuickTile(
+                    title = "Magisk Modules",
+                    subtitle = "toggle & manage",
+                    icon = Icons.Rounded.Extension,
+                    modifier = Modifier.weight(1f),
+                    onClick = onOpenModules,
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

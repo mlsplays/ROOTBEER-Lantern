@@ -11,6 +11,7 @@ import com.rootbeergroup.rootbeer.cpu.CpuManager
 import com.rootbeergroup.rootbeer.data.SettingsStore
 import com.rootbeergroup.rootbeer.frida.FridaManager
 import com.rootbeergroup.rootbeer.mods.ModManager
+import com.rootbeergroup.rootbeer.root.MagiskDoctor
 import com.rootbeergroup.rootbeer.root.RootSession
 import com.rootbeergroup.rootbeer.update.Updater
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,6 +49,9 @@ class RootbeerApp : Application() {
     lateinit var frida: FridaManager
         private set
 
+    lateinit var doctor: MagiskDoctor
+        private set
+
     // One cached root probe for every screen that needs a capability answer.
     // Screens that show diagnostics still re-probe through DeviceInfo/RootOps.
     private val _rootStatus = MutableStateFlow<RootStatus?>(null)
@@ -63,13 +67,14 @@ class RootbeerApp : Application() {
         super.onCreate()
         settings = SettingsStore(this)
         adb = AdbController(this, settings)
-        rootSession = RootSession(this, adb, settings)
         activity = ActivityLog(this)
+        rootSession = RootSession(this, adb, settings, activity)
         updater = Updater(this, adb, activity)
         cpu = CpuManager(this, activity, adb)
         mods = ModManager(this, activity)
         aiKeys = AiKeyStore(this)
         conversations = AiConversationStore(this)
         frida = FridaManager(this, adb, activity)
+        doctor = MagiskDoctor(this, adb, activity)
     }
 }

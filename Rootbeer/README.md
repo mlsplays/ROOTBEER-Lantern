@@ -1,4 +1,4 @@
-# ROOTBEER v1.28
+# ROOTBEER v1.2.4
 
 ROOTBEER is an Android and Meta Quest toolkit: root management, reversible CPU
 control, authorised Frida debugging, package and mod management, diagnostics,
@@ -7,7 +7,7 @@ developer tooling and an integrated AI assistant.
 This document covers the app in `Rootbeer/`. The repository root README covers
 the Lantern root payload itself.
 
-- Version: `1.28` (`versionCode` 20)
+- Version: `1.2.4` (`versionCode` 26)
 - Package: `com.rootbeergroup.rootbeer`
 - minSdk 30, targetSdk 34, compileSdk 34
 - Kotlin 2.2, Jetpack Compose (Material 3), AGP 9
@@ -22,11 +22,11 @@ the Lantern root payload itself.
 | Error | `#E4675F` |
 | Warning | `#F0B85A` |
 
-The phone layout keeps the five primary destinations (Home, Mods, Root, Tools,
-Rooty) in a labelled bottom bar; the top-bar menu opens all seven screens.
-Screens 720 dp wide or more (Quest, tablets) use a labelled navigation rail.
-Home also links every section. Pages share one spacing scale and a 980 dp
-content cap so text stays readable in a headset.
+The bottom bar is fixed to three destinations (Root, Rooty and Superuser apps)
+on every screen size; Root is the start page and opens the Lantern root screen
+with the Wireless ADB controls inline. The top-bar menu and Quick Jump open the
+remaining screens (Home, Mods, Tools, Developer Hub, Settings). Pages share one
+spacing scale and a 980 dp content cap so text stays readable in a headset.
 
 ## Navigation
 

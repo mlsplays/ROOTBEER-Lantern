@@ -38,9 +38,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * for package name, signing certificate, and versionCode compatibility.
  *
  * When wireless ADB / root is connected, the update installs silently via
- * `pm install -r -d --user 0` (which also handles versionCode jumps across
- * branches). Otherwise, Android's package installer is used through a
- * FileProvider.
+ * `pm install -r --user 0`. In-place downgrades are refused so a lower
+ * versionCode can never replace a newer build. Otherwise, Android's package
+ * installer is used through a FileProvider.
  */
 class Updater(
     private val context: Context,
@@ -195,30 +195,30 @@ class Updater(
                 )
                 log?.record("UPDATE", "Downloaded ${available.version}", "${apk.length()} bytes")
 
+                // Release tags and versionCodes do not always move together
+                // (for example 1.12.2.2 sorts above 1.2.4 as a tag). Never
+                // downgrade a live install in place: a silent `pm install -d`
+                // would replace a newer build with an older one.
+                if (check.isDowngrade) {
+                    throw IOException(
+                        "V${available.version} has a lower versionCode (${check.incomingCode}) " +
+                            "than this installed build (${check.installedCode}). Refusing to " +
+                            "downgrade in place; uninstall Rootbeer first if you really want " +
+                            "that older build."
+                    )
+                }
+
                 val backend = rootInstaller.availableBackend()
                 if (backend != null) {
                     _state.value = State.Installing(available.version)
-                    val err = rootInstaller.install(apk, allowDowngrade = check.isDowngrade)
+                    val err = rootInstaller.install(apk, allowDowngrade = false)
                     if (err == null) {
                         log?.record("UPDATE", "Installed ${available.version}", "silent install")
                         _state.value = State.Installed(available.version)
-                    } else if (check.isDowngrade) {
-                        throw IOException(
-                            "Package versionCode (${check.incomingCode}) is lower than installed " +
-                                "(${check.installedCode}) and silent install failed ($err). " +
-                                "Uninstall Rootbeer first, then install V${available.version}."
-                        )
                     } else {
                         Log.w(TAG, "silent install failed, falling back to installer: $err")
                         _state.value = State.Ready(available.version, apk, silentError = err)
                     }
-                } else if (check.isDowngrade) {
-                    throw IOException(
-                        "V${available.version} has a lower versionCode (${check.incomingCode}) " +
-                            "than this installed build (${check.installedCode}), so Android's " +
-                            "package installer will deny it. Connect wireless ADB / Root and " +
-                            "retry to install automatically with -d, or uninstall and reinstall cleanly."
-                    )
                 } else {
                     _state.value = State.Ready(available.version, apk)
                 }
@@ -282,44 +282,45 @@ class Updater(
         }
     }
 
-    private data class Release(
+    internal data class Release(
         val version: String,
         val notes: String,
         val apkUrl: String?,
         val apkSize: Long,
+        val publishedAt: String = "",
     )
 
     private fun fetchLatestRelease(): Release {
-        val latest = try {
-            fetchRelease(API_LATEST)
-        } catch (e: Exception) {
-            Log.w(TAG, "/releases/latest failed; scanning the release list", e)
-            null
-        }
-        if (latest?.apkUrl != null) return latest
-
-        // `latest` can point at a release whose APK has not finished uploading,
-        // or it can lag behind a release that was just published. Scan the list
-        // and take the highest version that actually has an APK, so the update
-        // is never silently missed.
+        // `/releases/latest` is sticky. GitHub keeps returning the release
+        // flagged "latest" even after newer ones are published: on this repo it
+        // stayed on 1.12.2.2 (versionCode 8) while 1.2.3 (versionCode 24) was
+        // newer. Trusting it made the app offer a downgrade as an update.
+        // Always scan the list and use the most recently published release that
+        // has an APK; ISO-8601 timestamps sort chronologically, which sidesteps
+        // the tag-scheme jumps between 1.12.x and 1.2.x.
         val listed = try {
             fetchReleases()
         } catch (e: Exception) {
-            if (latest != null) return latest
-            throw e
+            Log.w(TAG, "/releases failed; falling back to /releases/latest", e)
+            return try {
+                fetchRelease(API_LATEST)
+            } catch (e2: Exception) {
+                Log.w(TAG, "/releases/latest failed too", e2)
+                throw e
+            }
         }
-        val best = listed
-            .filter { it.apkUrl != null }
-            .maxWithOrNull(Comparator { a, b -> compareVersions(a.version, b.version) })
-        Log.i(TAG, "release list: latest=${latest?.version} bestWithApk=${best?.version}")
-        return when {
-            best == null -> latest
-            latest == null -> best
-            // Keep a newer release visible even if its APK upload is pending;
-            // check() then shows the actionable "no APK asset yet" message.
-            compareVersions(latest.version, best.version) > 0 -> latest
-            else -> best
-        } ?: throw IOException("No published release found")
+        val best = selectNewestWithApk(listed)
+        if (best != null) {
+            Log.i(TAG, "release list: bestWithApk=${best.version} at ${best.publishedAt}")
+            return best
+        }
+
+        // No listed release has an APK yet; /latest might have just gained one.
+        return try {
+            fetchRelease(API_LATEST)
+        } catch (e: Exception) {
+            throw IOException("No published release with an APK found", e)
+        }
     }
 
     private fun fetchReleases(): List<Release> {
@@ -352,6 +353,7 @@ class Updater(
         val tag = json.optString("tag_name").ifBlank { json.optString("name") }
         val version = normalizeVersion(tag.ifBlank { "0" })
         val notes = json.optString("body").trim().take(1200)
+        val publishedAt = json.optString("published_at").trim()
 
         var apkUrl: String? = null
         var apkSize = 0L
@@ -377,7 +379,7 @@ class Updater(
                 apkSize = fallback.second
             }
         }
-        return Release(version, notes, apkUrl, apkSize)
+        return Release(version, notes, apkUrl, apkSize, publishedAt)
     }
 
     private fun open(url: String): HttpURLConnection =
@@ -465,6 +467,21 @@ class Updater(
         /** Numeric, dot-tolerant comparison so "1.10" is newer than "1.9". */
         fun isNewer(latest: String, current: String): Boolean =
             compareVersions(latest, current) > 0
+
+        /**
+         * Picks the most recently published release that has an APK. Published
+         * timestamps, not tags, decide order: GitHub's `/releases/latest` is
+         * sticky, and the legacy `1.12.x` tags sort above `1.2.x` numerically.
+         */
+        internal fun selectNewestWithApk(releases: List<Release>): Release? =
+            releases
+                .filter { it.apkUrl != null }
+                .maxWithOrNull(
+                    Comparator { a, b ->
+                        val byDate = a.publishedAt.compareTo(b.publishedAt)
+                        if (byDate != 0) byDate else compareVersions(a.version, b.version)
+                    }
+                )
 
         fun compareVersions(a: String, b: String): Int {
             val left = parts(a)

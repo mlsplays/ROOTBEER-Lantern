@@ -4,3 +4,4 @@ keystore/
 **/build/
 local.properties
 dist/
+.kotlin/

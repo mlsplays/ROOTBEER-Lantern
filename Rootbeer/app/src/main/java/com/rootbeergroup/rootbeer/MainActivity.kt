@@ -22,8 +22,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AdminPanelSettings
-import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Search
@@ -74,6 +76,8 @@ import com.rootbeergroup.rootbeer.ui.CpuScreen
 import com.rootbeergroup.rootbeer.ui.Dest
 import com.rootbeergroup.rootbeer.ui.DeveloperScreen
 import com.rootbeergroup.rootbeer.ui.HomeScreen
+import com.rootbeergroup.rootbeer.ui.MagiskDoctorScreen
+import com.rootbeergroup.rootbeer.ui.MagiskModulesScreen
 import com.rootbeergroup.rootbeer.ui.ModsScreen
 import com.rootbeergroup.rootbeer.ui.OkGreen
 import com.rootbeergroup.rootbeer.ui.PowerControlsScreen
@@ -83,6 +87,7 @@ import com.rootbeergroup.rootbeer.ui.RootbeerTheme
 import com.rootbeergroup.rootbeer.ui.SettingsScreen
 import com.rootbeergroup.rootbeer.ui.StatusDot
 import com.rootbeergroup.rootbeer.ui.ToolsScreen
+import com.rootbeergroup.rootbeer.ui.openMagiskApp
 import com.rootbeergroup.rootbeer.ui.openWirelessSettings
 import com.rootbeergroup.rootbeer.update.Updater
 import kotlinx.coroutines.launch
@@ -94,6 +99,8 @@ private enum class Sub(val title: String) {
     CPU("CPU governor"),
     ROOT_SHELL("Root shell"),
     POWER("Power & Magisk"),
+    MAGISK_DOCTOR("Magisk Doctor"),
+    MAGISK_MODULES("Magisk Modules"),
 }
 
 class MainActivity : ComponentActivity() {
@@ -227,7 +234,7 @@ class MainActivity : ComponentActivity() {
                                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                             modifier = Modifier.clickable {
                                                 dest = Dest.ROOT
-                                                sub = Sub.ROOT_FLOW
+                                                sub = null
                                             },
                                         ) {
                                             Text(
@@ -254,7 +261,7 @@ class MainActivity : ComponentActivity() {
                                             if (sub != null) sub = null else dest = Dest.ROOT
                                         }) {
                                             Icon(
-                                                Icons.Rounded.ArrowBack,
+                                                Icons.AutoMirrored.Rounded.ArrowBack,
                                                 contentDescription = "Back",
                                             )
                                         }
@@ -267,7 +274,7 @@ class MainActivity : ComponentActivity() {
                                         modifier = Modifier
                                             .clickable {
                                                 dest = Dest.ROOT
-                                                sub = Sub.ROOT_FLOW
+                                                sub = null
                                                 if (adbState !is AdbState.Connected) {
                                                     scope.launch { app.adb.connect() }
                                                 }
@@ -399,6 +406,17 @@ class MainActivity : ComponentActivity() {
                                             rootAvailable = rootAvailable,
                                             snackbarHostState = snackbarHostState,
                                         )
+                                        Sub.MAGISK_DOCTOR -> MagiskDoctorScreen(
+                                            app = app,
+                                            adbState = adbState,
+                                            onOpenModules = { sub = Sub.MAGISK_MODULES },
+                                            snackbarHostState = snackbarHostState,
+                                        )
+                                        Sub.MAGISK_MODULES -> MagiskModulesScreen(
+                                            app = app,
+                                            adbState = adbState,
+                                            snackbarHostState = snackbarHostState,
+                                        )
                                     }
                                 } else {
                                     when (dest) {
@@ -411,7 +429,15 @@ class MainActivity : ComponentActivity() {
                                             onNavigate = openDestination,
                                             onOpenRootFlow = {
                                                 dest = Dest.ROOT
-                                                sub = Sub.ROOT_FLOW
+                                                sub = null
+                                            },
+                                            onOpenDoctor = {
+                                                dest = Dest.TOOLS
+                                                sub = Sub.MAGISK_DOCTOR
+                                            },
+                                            onOpenModules = {
+                                                dest = Dest.TOOLS
+                                                sub = Sub.MAGISK_MODULES
                                             },
                                             onOpenShell = {
                                                 dest = Dest.TOOLS
@@ -463,6 +489,8 @@ class MainActivity : ComponentActivity() {
                                             adbState = adbState,
                                             rootStateRooted = rootAvailable,
                                             updateState = updateState,
+                                            onOpenDoctor = { sub = Sub.MAGISK_DOCTOR },
+                                            onOpenModules = { sub = Sub.MAGISK_MODULES },
                                             onOpenShell = { sub = Sub.ROOT_SHELL },
                                             onOpenPower = { sub = Sub.POWER },
                                             onCheckUpdate = { app.updater.check() },
@@ -566,6 +594,59 @@ class MainActivity : ComponentActivity() {
                                                         openWirelessSettings(context)
                                                         true
                                                     }
+                                                    RootyAction.ROOT_SHELL -> {
+                                                        dest = Dest.TOOLS
+                                                        sub = Sub.ROOT_SHELL
+                                                        true
+                                                    }
+                                                    RootyAction.POWER_CONTROLS -> {
+                                                        dest = Dest.TOOLS
+                                                        sub = Sub.POWER
+                                                        true
+                                                    }
+                                                    RootyAction.MAGISK_DOCTOR -> {
+                                                        dest = Dest.TOOLS
+                                                        sub = Sub.MAGISK_DOCTOR
+                                                        true
+                                                    }
+                                                    RootyAction.MAGISK_MODULES -> {
+                                                        dest = Dest.TOOLS
+                                                        sub = Sub.MAGISK_MODULES
+                                                        true
+                                                    }
+                                                    RootyAction.RESTART_MAGISK -> {
+                                                        scope.launch {
+                                                            if (adbState !is AdbState.Connected) {
+                                                                snackbarHostState.showSnackbar(
+                                                                    "Connect wireless ADB first",
+                                                                )
+                                                                return@launch
+                                                            }
+                                                            val result = runCatching {
+                                                                app.adb.shell(
+                                                                    "MGR=\$(pm list packages 2>/dev/null | sed -n 's/^package://p' | grep -i magisk | head -n 1); " +
+                                                                        "[ -n \"\$MGR\" ] && am force-stop \"\$MGR\" && sleep 1 && " +
+                                                                        "monkey -p \"\$MGR\" -c android.intent.category.LAUNCHER 1"
+                                                                )
+                                                            }
+                                                            snackbarHostState.showSnackbar(
+                                                                if (result.getOrNull()?.exitCode == 0) {
+                                                                    "Restarted Magisk Manager"
+                                                                } else {
+                                                                    "Could not restart Magisk Manager"
+                                                                },
+                                                            )
+                                                        }
+                                                        true
+                                                    }
+                                                    RootyAction.OPEN_MAGISK -> {
+                                                        if (!openMagiskApp(context)) {
+                                                            scope.launch {
+                                                                snackbarHostState.showSnackbar("Magisk app is not installed.")
+                                                            }
+                                                        }
+                                                        true
+                                                    }
                                                     else -> false
                                                 }
                                             },
@@ -602,6 +683,12 @@ class MainActivity : ComponentActivity() {
                             listOf(
                                 Triple("Lantern Root", "Root exploit & wireless ADB", Icons.Rounded.Security) to {
                                     dest = Dest.ROOT; sub = null
+                                },
+                                Triple("Magisk Doctor", "10-point health audit, 1-tap repair & Zygisk", Icons.Rounded.HealthAndSafety) to {
+                                    dest = Dest.TOOLS; sub = Sub.MAGISK_DOCTOR
+                                },
+                                Triple("Magisk Modules", "Enable, disable & manage /data/adb/modules", Icons.Rounded.Extension) to {
+                                    dest = Dest.TOOLS; sub = Sub.MAGISK_MODULES
                                 },
                                 Triple("Root Shell", "Run commands as root or ADB shell", Icons.Rounded.Terminal) to {
                                     dest = Dest.TOOLS; sub = Sub.ROOT_SHELL

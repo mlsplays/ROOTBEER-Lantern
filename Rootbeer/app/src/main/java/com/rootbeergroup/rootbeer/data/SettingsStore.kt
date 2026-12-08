@@ -51,6 +51,17 @@ enum class RootPayload(
         }
 }
 
+enum class DefaultSuPolicy(val label: String, val description: String) {
+    DENY_SAFE(
+        "Deny new apps (safe for VR)",
+        "Seeds unlisted third-party apps as Deny so they cannot freeze Magisk on the unrenderable VR prompt.",
+    ),
+    LEAVE_ASK(
+        "Leave Magisk default",
+        "Does not pre-seed Deny rows for third-party apps; manage policies manually in Root Apps or Magisk.",
+    ),
+}
+
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val accent: Accent = Accent.GREEN,
@@ -62,6 +73,14 @@ data class AppSettings(
     val openMagisk: Boolean = true,
     val keepScreenOn: Boolean = true,
     val rootPayload: RootPayload = RootPayload.AUTO,
+    val enableSupervisor: Boolean = true,
+    val supervisorHours: Int = 12,
+    val autoResetMagiskUi: Boolean = true,
+    val publishTmpSuLink: Boolean = true,
+    val relaxLedPerms: Boolean = true,
+    val waitForBootSettle: Boolean = true,
+    val autoRetryTracefs: Boolean = true,
+    val defaultSuPolicy: DefaultSuPolicy = DefaultSuPolicy.DENY_SAFE,
     val aiModel: String = DEFAULT_FREE_MODEL,
     val aiSystemPrompt: String = DEFAULT_SYSTEM_PROMPT,
     val aiStream: Boolean = true,
@@ -117,6 +136,14 @@ class SettingsStore(context: Context) {
             openMagisk = prefs.getBoolean("open_magisk", true),
             keepScreenOn = prefs.getBoolean("keep_screen_on", true),
             rootPayload = enum("root_payload", RootPayload.AUTO),
+            enableSupervisor = prefs.getBoolean("enable_supervisor", true),
+            supervisorHours = prefs.getInt("supervisor_hours", 12).coerceIn(1, 48),
+            autoResetMagiskUi = prefs.getBoolean("auto_reset_magisk_ui", true),
+            publishTmpSuLink = prefs.getBoolean("publish_tmp_su_link", true),
+            relaxLedPerms = prefs.getBoolean("relax_led_perms", true),
+            waitForBootSettle = prefs.getBoolean("wait_for_boot_settle", true),
+            autoRetryTracefs = prefs.getBoolean("auto_retry_tracefs", true),
+            defaultSuPolicy = enum("default_su_policy", DefaultSuPolicy.DENY_SAFE),
             // OpenRouter is the only backend in 1.22, so the endpoint is the
             // constant in AiDefaults and has no preference entry any more.
             aiModel = prefs.getString("ai_model", DEFAULT_FREE_MODEL) ?: DEFAULT_FREE_MODEL,
@@ -146,6 +173,14 @@ class SettingsStore(context: Context) {
             .putBoolean("open_magisk", s.openMagisk)
             .putBoolean("keep_screen_on", s.keepScreenOn)
             .putString("root_payload", s.rootPayload.name)
+            .putBoolean("enable_supervisor", s.enableSupervisor)
+            .putInt("supervisor_hours", s.supervisorHours)
+            .putBoolean("auto_reset_magisk_ui", s.autoResetMagiskUi)
+            .putBoolean("publish_tmp_su_link", s.publishTmpSuLink)
+            .putBoolean("relax_led_perms", s.relaxLedPerms)
+            .putBoolean("wait_for_boot_settle", s.waitForBootSettle)
+            .putBoolean("auto_retry_tracefs", s.autoRetryTracefs)
+            .putString("default_su_policy", s.defaultSuPolicy.name)
             .putString("ai_model", s.aiModel)
             .putString("ai_system_prompt", s.aiSystemPrompt)
             .putBoolean("ai_stream", s.aiStream)

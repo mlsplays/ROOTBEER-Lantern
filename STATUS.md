@@ -739,3 +739,34 @@ the full supervisor and the Frida launcher still needs a 3 and a 3S run.
 - The upstream 1.30 APK was debug-signed (CN=Android Debug) and could not
   install over release builds; its release was removed. The source was merged
   into this build.
+
+## Release 1.2.4 (2026-12-08)
+
+- Rebuilt from the 1.35 source on the 1.2.3 base: Magisk Doctor with 1-tap
+  repair and a Zygisk toggle, Magisk Modules, the eight new root settings, the
+  Rooty overhaul, Frida log tools, and silent root/ADB OTA installs.
+- Fixes the 1.31/1.35 breakage: both published APKs were debug-signed
+  (CN=Android Debug, cert f3523363...c2196a) and cannot install over a
+  release-key build. 1.2.4 is signed with the release key again, so it updates
+  in place over 1.2.3 and older release builds.
+- OTA selection fixed. GitHub's /releases/latest is sticky and still returned
+  1.12.2.2 after newer releases shipped, so the app kept offering an older
+  build. The updater now scans the release list and uses the most recently
+  published release that has an APK, and it refuses in-place downgrades (the
+  old pm install -d path could replace a 26 build with the 1.12.2.2 build,
+  versionCode 8).
+- Root-tab shortcuts: the top-bar ROOTED/ADB chips and Home's root action open
+  the Root tab instead of a sub-page; Rooty's Restart Magisk Manager checks the
+  ADB exit code instead of always reporting success.
+- Verified on Quest 3 2G0YC1ZF870PVN: installs in place over 1.2.3, display
+  version 1.2.4, three tabs Root/Rooty/Superuser, the top-bar ROOTED chip
+  returns to Root, the updater logs bestWithApk=1.2.3 with newer=false for
+  1.2.4, and root reports magiskd 8791, Permissive.
+- Not re-run this boot: the full exploit path and wireless-ADB re-pairing need
+  a reboot; root was already live from an earlier session. The exploit path is
+  unchanged from 1.2.3 apart from the 1.35 settings plumbed into session.sh.
+- Known OTA limitation: the 1.2.4 tag sorts below 1.35 and 1.12.2.2, so 1.35
+  and older installs are not offered it by the in-app updater; manual install
+  required.
+- APK: Rootbeer-1.2.4-release.apk, 71,791,005 bytes, SHA-256
+  9f15633a591a2b086841fff12940f502baaa516162a3c0bb18970bce78a0c3f9.
