@@ -15,12 +15,21 @@ enum class QuestModel(
     val asset: String,
     /** Too-old threshold: an incremental equal to or below this is refused. */
     val minIncremental: Long,
+    /**
+     * Fully-patched threshold: an incremental equal to or above this is
+     * refused.  HorizonOS `5314533.3470.520` ships the CVE-2026-98260 fix, so
+     * the erasure primitive no longer plants.  `null` means no patched build
+     * has been reported for the model yet.
+     */
+    val maxIncrementalExclusive: Long? = null,
 ) {
     QUEST3(
         label = "Quest 3",
         codename = "eureka",
         asset = "Lantern-3",
         minIncremental = 53_145_330_020_900_520L,
+        // 5314533.03470.00520 -> 53145330347000520
+        maxIncrementalExclusive = 53_145_330_347_000_520L,
     ),
     QUEST3S(
         label = "Quest 3S",
@@ -49,7 +58,8 @@ enum class QuestModel(
 /**
  * Result of the pre-flight check.  [problem] is null only when the headset is
  * a Meta Quest with a supported full model tag, the selected method matches
- * that tag, and the installed OS build is newer than the model's floor.
+ * that tag, and the installed OS build sits between the model's floor (too
+ * old) and ceiling (fully patched).
  *
  * [kernelVerified] is deliberately not a failure: 1.12 allows any kernel so
  * users are no longer stopped by a mismatch, but the UI must ask for an
@@ -125,6 +135,11 @@ object DeviceGate {
                 "Rootbeer's exploit is unsupported for too old an update " +
                     "(build $build, needs newer than ${selected.minIncremental}). " +
                     "Update HorizonOS and try again."
+            selected.maxIncrementalExclusive != null &&
+                buildValue >= selected.maxIncrementalExclusive ->
+                "Build $build is fully patched against CVE-2026-98260, so " +
+                    "Rootbeer cannot root it. Downgrading is not supported; " +
+                    "ROOTBEER-Valkyrie is the only option on this firmware."
             else -> null
         }
 

@@ -696,3 +696,66 @@ answer", and stops a stale `/system/bin` mirror from reporting false success.
   the exact command `RootInstaller` sends over the app's ADB connection.
 - `dist/` is a local artifact directory and is not committed; the APK lives on
   the release page.
+
+## 2026-12-07 V1.12.1 - new Home/Mods/Root/Tools UI, Frida tools, patched-build block
+
+### New UI
+
+- The single scrolling screen is now four bottom tabs:
+  - **Home** - device/build/kernel card, root status, backend and update state.
+  - **Mods** - mod list from `ModManager` with install/uninstall and backups.
+  - **Root** - the 1.12 root flow unchanged (Quest 3/3S selector, kernel
+    acknowledgement, payload run, log), plus **Root apps** (`AppsScreen`) for
+    the per-app su policy. The tab is disabled until wireless ADB connects and
+    the quick tile shows a snackbar instead of starting half a session.
+  - **Tools** - activity log plus the Frida card; Settings stays in the
+    top-bar sub-screen so the tab bar stays at four.
+- Screens and components are adapted from the collaborator's newer menu on
+  `main` (`HomeScreen`, `ModsScreen`, `V120Components`, `Dest`) but wired to
+  the 1.12 `RootSession`/`AdbController`/`SettingsStore` APIs. The
+  1.20-only tabs (Rooty/AI/Dev) are not carried over.
+
+### Frida server (Tools)
+
+- `FridaManager` resolves the latest release through the GitHub API, then
+  downloads the matching `frida-server-<ver>-android-<abi>.xz` asset.
+- Verification: the GitHub asset `digest` when published, the decompressed
+  SHA-256 against a pinned/derived value, the ELF `e_machine`/ABI, and the
+  SHA-256 of the copy on the device. XZ decompression runs on the phone
+  (`org.tukaani:xz:1.10`), not on the headset.
+- Installs to `/data/local/tmp/frida-server` (0777) and starts it through the
+  root backend, exporting the device's `BOOTCLASSPATH`,
+  `DEX2OATBOOTCLASSPATH`, `ANDROID_*` and `SYSTEMSERVERCLASSPATH` because the
+  Rootbeer daemon starts with a sanitised environment and ART aborts without
+  them.
+- Start / Stop / Uninstall / Reinstall are wired end-to-end. Reinstall stops a
+  running server before pushing (replacing a mapped executable hits ETXTBSY).
+  Because the payload can land uid 0 **without** `CAP_DAC_OVERRIDE`, the shell
+  user pre-creates the log/backend files and unlinks them on uninstall; the
+  root child only has to write.
+- On-device self-test (Quest 3, build `53145330033300520`, daemon backend):
+  install `Success(/data/local/tmp/frida-server (arm64) sha256 7462527d…)`,
+  start `FridaLaunch(ok=true, pid=14538, uid=0, privileged=true)` with
+  `CapEff=ffffff88aaad3fe4` (bit 19 = `CAP_SYS_PTRACE`), stop `stopped`,
+  reinstall `Success`, start again (pid 14816), then uninstall reports the
+  binary gone. Start launches the script detached and polls `/proc` for the
+  pid: the daemon keeps the adb client attached while the server lives, so the
+  old code reported `did not start` even though the server was listening.
+  `frida-server` logs `Using CollectorTypeCC GC` and both APEX ICU files, so
+  the ART environment is complete.
+
+### Patched-build gate
+
+- `DeviceGate` gained `maxIncrementalExclusive`. For Quest 3 the ceiling is
+  HorizonOS `5314533.3470.520` (`53145330347000520`), which is fully patched
+  against CVE-2026-98260: the pre-flight now refuses it with "fully patched"
+  instead of running a payload that cannot plant. Builds between the existing
+  floor (`53145330020900520`) and that ceiling still run.
+- Quest 3S has no reported fully-patched build yet, so its ceiling stays
+  `null`; the floor still applies.
+
+### V1.12.1 artifact
+
+- `versionCode 5`, `versionName "1.12.1"`, same release keystore.
+- OTA keeps using `/releases/latest`, so installed 1.12 sees 1.12.1 as an
+  update once the tag is published.

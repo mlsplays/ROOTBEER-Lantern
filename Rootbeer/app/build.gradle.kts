@@ -24,8 +24,8 @@ android {
         applicationId = "com.rootbeergroup.rootbeer"
         minSdk = 30
         targetSdk = 34
-        versionCode = 4
-        versionName = "1.12"
+        versionCode = 5
+        versionName = "1.12.1"
     }
 
     signingConfigs {
@@ -85,6 +85,11 @@ dependencies {
     // Without a bundled Conscrypt it reflects into the platform's hidden
     // com.android.org.conscrypt.Conscrypt, which newer Android builds block.
     implementation("org.conscrypt:conscrypt-android:2.10.0")
+
+    // Frida publishes frida-server for Android as .xz archives only. The
+    // decompressor runs on the headset, so the latest release can be installed
+    // without a PC.
+    implementation("org.tukaani:xz:1.10")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

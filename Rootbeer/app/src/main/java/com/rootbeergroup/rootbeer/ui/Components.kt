@@ -52,6 +52,13 @@ val ErrRed = Color(0xFFEF6C6C)
 val WarnAmber = Color(0xFFFDD663)
 val InfoBlue = Color(0xFF8AB4F8)
 
+// Names used by the V1.20 card set (Home / Mods / Tools). They map onto the
+// same palette as the root screen so both generations look like one app.
+val BeerGreen = OkGreen
+val BeerAmber = WarnAmber
+val BeerRed = ErrRed
+val BeerBlue = InfoBlue
+
 @Composable
 fun StatusDot(color: Color, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier.size(10.dp)) {

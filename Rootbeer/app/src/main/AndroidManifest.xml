@@ -33,6 +33,11 @@
             </intent-filter>
         </activity>
 
+        <!-- Receives the final status of a split-APK restore session. -->
+        <receiver
+            android:name=".mods.InstallResultReceiver"
+            android:exported="false" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.updates"
