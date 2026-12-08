@@ -9,6 +9,7 @@ import android.net.Uri
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
+import com.rootbeergroup.rootbeer.BuildConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -85,6 +86,14 @@ class Updater(
         context.packageManager.getPackageInfo(context.packageName, 0).versionName
     }.getOrNull().orEmpty().ifBlank { "1.0" }
 
+    /**
+     * Release tag this build belongs to. It can differ from [currentVersion]
+     * (display name), so the OTA check must compare against the tag; otherwise
+     * a build named 1.2.2.1 from tag 1.12.2.1 would keep offering itself.
+     */
+    fun currentRelease(): String =
+        BuildConfig.RELEASE_TAG.ifBlank { currentVersion() }
+
     /** Checks GitHub. Safe to call on every app open; a no-op while one runs. */
     fun check() {
         if (!busy.compareAndSet(false, true)) return
@@ -93,14 +102,16 @@ class Updater(
             try {
                 val release = fetchLatestRelease()
                 val latest = release.version
-                val current = currentVersion()
+                val display = currentVersion()
+                val current = currentRelease()
                 Log.i(
                     TAG,
-                    "check: latest=$latest current=$current newer=${isNewer(latest, current)} " +
+                    "check: latest=$latest current=$current (display=$display) " +
+                        "newer=${isNewer(latest, current)} " +
                         "apk=${release.apkUrl != null}",
                 )
                 if (!isNewer(latest, current)) {
-                    _state.value = State.UpToDate(current, latest)
+                    _state.value = State.UpToDate(display, latest)
                 } else if (release.apkUrl == null) {
                     _state.value = State.Error(
                         "Release ${release.version} has no APK asset yet. Try again in a minute."

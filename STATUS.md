@@ -821,3 +821,37 @@ answer", and stops a stale `/system/bin` mirror from reporting false success.
   matching `dist/`.
 - `/releases/latest` returns `1.12.2`; the installed 1.12.2 logs
   `latest=1.12.2 current=1.12.2 newer=false apk=true`.
+
+## 2026-12-07 V1.2.2.1 - rooting-state hotfix
+
+Release tag: `1.12.2.1`. App versionName: `1.2.2.1`, versionCode 7.
+
+### Root status settles once root is live
+- The Root card switches to Rooted as soon as the probe proves uid 0. The
+  Magisk launch, the zygote reload and the post-reboot ADB wait can no longer
+  leave it spinning on "Rooting".
+- "Soft reboot after root" is re-read at the decision point, so turning it off
+  while rooting is in progress skips the zygote reload and finishes as rooted.
+  Previously the start-of-run snapshot still rebooted.
+- A generation counter rejects state writes from a stale session; a watchdog
+  clears the ROOTING badge even if a blocking ADB read never returns, and a
+  "Stop waiting" control cancels monitoring without touching a parked exploit.
+- `recoverOrphaned()` probes root and settles on Rooted when ADB is live.
+
+### Update path
+- The updater compares against `BuildConfig.RELEASE_TAG` (`1.12.2.1`), not
+  the display versionName (`1.2.2.1`), so it does not keep offering itself.
+- Older installs (1.11, 1.12, 1.12.1, 1.12.2) compare their versionName with the
+  1.12.2.1 tag and are offered the update normally.
+
+### V1.2.2.1 artifact
+- `dist/Rootbeer-1.2.2.1-release.apk` (signed), 71,131,352 bytes, SHA-256
+  `8167e8059ec353315144968640836705d0e6ad97f450141dfeab1c99f38fc80d`,
+  certificate SHA-256
+  `91a32341965a65ddf08b11250cc9457c1896a2d950b26c89c383bd4b0c78e00d`.
+- Installed on the Quest 3 test unit as versionCode 7 / 1.2.2.1.
+- After the verification reboot the headset had a pending OS dialog and
+  Wireless debugging was off, so the app could not re-run the exploit. The
+  same code with the temporary test hook still present had launched without a
+  crash; the failed run settled as FAILED on the ADB authorization error
+  instead of staying on "Rooting".

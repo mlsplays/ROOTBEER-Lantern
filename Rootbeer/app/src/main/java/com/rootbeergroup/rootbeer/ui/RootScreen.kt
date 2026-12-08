@@ -149,6 +149,7 @@ fun RootScreen(
                 app.rootSession.reset()
                 startRoot()
             },
+            onStopWaiting = { scope.launch { app.rootSession.stopWaiting() } },
             onConnect = onConnectAdb,
             onPair = onPairAdb,
             onOpenMagisk = { openMagiskApp(context) },
@@ -350,6 +351,7 @@ private fun RootCard(
     rooting: Boolean,
     onRoot: () -> Unit,
     onRetry: () -> Unit,
+    onStopWaiting: () -> Unit,
     onConnect: () -> Unit,
     onPair: () -> Unit,
     onOpenMagisk: () -> Unit,
@@ -562,31 +564,46 @@ private fun RootCard(
                     }
                 }
                 else -> {
-                    Button(
-                        onClick = onRoot,
-                        enabled = connected && !rooting && check.ok,
-                        modifier = Modifier
-                            .widthIn(min = 156.dp)
-                            .height(42.dp),
-                        contentPadding = PaddingValues(horizontal = 28.dp),
-                        shape = CircleShape,
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
+                        Button(
+                            onClick = onRoot,
+                            enabled = connected && !rooting && check.ok,
+                            modifier = Modifier
+                                .widthIn(min = 156.dp)
+                                .height(42.dp),
+                            contentPadding = PaddingValues(horizontal = 28.dp),
+                            shape = CircleShape,
+                        ) {
+                            if (rooting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Rooting…", style = MaterialTheme.typography.labelLarge)
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.PowerSettingsNew,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                                Spacer(Modifier.width(7.dp))
+                                Text("Root", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
                         if (rooting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("Rooting…", style = MaterialTheme.typography.labelLarge)
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.PowerSettingsNew,
-                                contentDescription = null,
-                                modifier = Modifier.size(17.dp),
-                            )
-                            Spacer(Modifier.width(7.dp))
-                            Text("Root", style = MaterialTheme.typography.labelLarge)
+                            // Always give the user a way out of a slow ADB wait.
+                            // This only stops monitoring; a parked exploit runs on.
+                            TextButton(onClick = onStopWaiting) {
+                                Text(
+                                    text = "Stop waiting",
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
                         }
                     }
                 }

@@ -24,8 +24,15 @@ android {
         applicationId = "com.rootbeergroup.rootbeer"
         minSdk = 30
         targetSdk = 34
-        versionCode = 6
-        versionName = "1.12.2"
+        versionCode = 7
+        // Display name the user asked for. The release tag stays on the
+        // 1.12.2.x lineage (1.12.2.1) so existing installs see the OTA.
+        versionName = "1.2.2.1"
+
+        // The GitHub release tag this build was published under. The updater
+        // compares against this, not versionName, so the display name and the
+        // tag can differ without causing an endless "update available" loop.
+        buildConfigField("String", "RELEASE_TAG", "\"1.12.2.1\"")
     }
 
     signingConfigs {
@@ -56,6 +63,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {

@@ -25,6 +25,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 class RootSession(
     private val context: Context,
@@ -49,7 +50,15 @@ class RootSession(
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     private var job: Job? = null
+    private var watchdog: Job? = null
     private var allowUnverifiedKernel = false
+
+    /**
+     * Incremented for every new session. A blocked ADB read can outlive a
+     * reset, so every state write is checked against the generation it
+     * belongs to; a stale coroutine can never clobber a newer session.
+     */
+    private val generation = AtomicInteger(0)
 
     /**
      * [allowUnverifiedKernel] is only true after the root screen showed the
@@ -59,46 +68,132 @@ class RootSession(
     fun start(allowUnverifiedKernel: Boolean = false) {
         if (job?.isActive == true) return
         this.allowUnverifiedKernel = allowUnverifiedKernel
+        val run = generation.incrementAndGet()
+        _state.value = UiState(phase = Phase.ROOTING)
+
         job = scope.launch {
-            val finished = withTimeoutOrNull(FLOW_TIMEOUT_MS) { execute() }
-            if (finished == null) {
-                // The blocking ADB calls may still be finishing, but the UI
-                // must not stay on "Rooting" forever. The detached exploit is
-                // deliberately left running (never kill a parked timer).
-                log("ERR", "Root session timed out after ${FLOW_TIMEOUT_MS / 60_000} minutes.")
-                _state.update {
-                    it.copy(
-                        phase = Phase.FAILED,
+            try {
+                val finished = withTimeoutOrNull(FLOW_TIMEOUT_MS) { execute(run) }
+                if (finished == null) {
+                    // The blocking ADB calls may still be finishing, but the UI
+                    // must not stay on "Rooting" forever. The detached exploit is
+                    // deliberately left running (never kill a parked timer).
+                    log("ERR", "Root session timed out after ${FLOW_TIMEOUT_MS / 60_000} minutes.")
+                    failRun(
+                        run,
                         progress = "Timed out",
-                        error = "The root session timed out. Reconnect and tap Retry; " +
+                        message = "The root session timed out. Reconnect and tap Retry; " +
                             "the exploit process (if any) was left running on purpose.",
                     )
                 }
+            } finally {
+                // Cancellation, a dropped connection or any other early exit
+                // must never leave the card spinning on "Rooting".
+                settleIfStuck(run)
+            }
+        }
+
+        watchdog?.cancel()
+        watchdog = scope.launch {
+            // The timeout above cannot interrupt a thread parked in a blocking
+            // ADB read. This independent watchdog clears the badge anyway and
+            // only cancels monitoring; the detached exploit is never killed.
+            delay(FLOW_TIMEOUT_MS + 30_000L)
+            if (run == generation.get() && _state.value.phase == Phase.ROOTING) {
+                log("ERR", "Root session watchdog fired: ADB did not answer.")
+                failRun(
+                    run,
+                    progress = "ADB not responding",
+                    message = "Rootbeer stopped waiting for ADB. The exploit was left " +
+                        "running on purpose; reconnect ADB and tap Retry.",
+                )
+                job?.cancel(CancellationException("root session watchdog"))
             }
         }
     }
 
-    /** Clears a ROOTING badge left behind by a process that was killed. */
-    fun recoverOrphaned() {
+    private fun failRun(run: Int, progress: String, message: String) {
+        if (run != generation.get()) return
+        _state.update {
+            it.copy(phase = Phase.FAILED, progress = progress, error = message)
+        }
+    }
+
+    private fun settleIfStuck(run: Int) {
+        if (run != generation.get()) return
+        if (_state.value.phase != Phase.ROOTING) return
+        _state.update {
+            it.copy(
+                phase = Phase.FAILED,
+                progress = "Idle",
+                error = "The root session ended before it could verify root. Tap Retry.",
+            )
+        }
+    }
+
+    private fun updateRun(run: Int, block: (UiState) -> UiState) {
+        if (run != generation.get()) return
+        _state.update(block)
+    }
+
+    /**
+     * Settles a ROOTING badge left behind by a process that was killed or by a
+     * soft reboot. When ADB is already connected, a live root is shown as
+     * rooted instead of a false failure.
+     */
+    suspend fun recoverOrphaned() {
         if (job?.isActive == true) return
-        _state.update { current ->
-            if (current.phase == Phase.ROOTING) {
-                current.copy(
-                    phase = Phase.FAILED,
-                    progress = "Idle",
-                    error = "The previous root session ended unexpectedly. Tap Retry.",
-                )
-            } else {
-                current
+        if (_state.value.phase != Phase.ROOTING) return
+        if (adb.state.value is AdbState.Connected) {
+            val probe = probeRoot()
+            if (probe.rooted) {
+                logRooted(probe)
+                return
             }
+        }
+        _state.update {
+            it.copy(
+                phase = Phase.FAILED,
+                progress = "Idle",
+                error = "The previous root session ended unexpectedly. Tap Retry.",
+            )
         }
     }
 
     /** Cancels monitoring and clears the card. The detached exploit is untouched. */
     fun reset() {
+        generation.incrementAndGet()
+        watchdog?.cancel()
+        watchdog = null
         job?.cancel(CancellationException("reset by user"))
         job = null
         _state.value = UiState()
+    }
+
+    /**
+     * Stops watching the current session and settles the status. This only
+     * cancels monitoring; a detached exploit process is never killed or
+     * reaped, matching the rest of the root flow.
+     */
+    suspend fun stopWaiting() {
+        generation.incrementAndGet()
+        watchdog?.cancel()
+        watchdog = null
+        job?.cancel(CancellationException("stopped by user"))
+        job = null
+        _state.update {
+            it.copy(
+                phase = Phase.FAILED,
+                progress = "Stopped",
+                error = "Stopped waiting. The exploit was left running on purpose; " +
+                    "reconnect ADB and tap Retry if root did not come up.",
+            )
+        }
+        if (adb.state.value is AdbState.Connected) {
+            runCatching { probeRoot() }.getOrNull()?.let { probe ->
+                if (probe.rooted) logRooted(probe)
+            }
+        }
     }
 
     /** Cheap read-only check so a still-rooted boot shows up without rerunning the exploit. */
@@ -106,27 +201,25 @@ class RootSession(
         if (job?.isActive == true) return
         if (adb.state.value !is AdbState.Connected) return
         val probe = probeRoot()
-        if (!probe.rooted) return
+        if (probe.rooted) logRooted(probe)
+    }
+
+    private fun logRooted(probe: RootProbe) {
         if (probe.viaDaemon) {
-            log("OK", "Root is already active for this boot · uid-0 daemon · ${probe.mode}")
-            _state.update {
-                it.copy(
-                    phase = Phase.DONE,
-                    rooted = true,
-                    progress = "Root active (daemon)",
-                    detail = "uid 0 · Rootbeer daemon (Magisk unavailable)",
-                    error = null,
-                )
-            }
-            return
+            log("OK", "Root is active for this boot · uid-0 daemon · ${probe.mode}")
+        } else {
+            log("OK", "Root is active for this boot · magiskd ${probe.magiskd.ifBlank { "?" }} · ${probe.mode}")
         }
-        log("OK", "Root is already active for this boot · magiskd ${probe.magiskd.ifBlank { "?" }} · ${probe.mode}")
         _state.update {
             it.copy(
                 phase = Phase.DONE,
                 rooted = true,
-                progress = "Root active",
-                detail = "uid 0 · magiskd ${probe.magiskd.ifBlank { "?" }} · ${probe.mode}",
+                progress = if (probe.viaDaemon) "Root active (daemon)" else "Root active",
+                detail = if (probe.viaDaemon) {
+                    "uid 0 · Rootbeer daemon (Magisk unavailable)"
+                } else {
+                    "uid 0 · magiskd ${probe.magiskd.ifBlank { "?" }} · ${probe.mode}"
+                },
                 error = null,
             )
         }
@@ -303,8 +396,7 @@ class RootSession(
         return last
     }
 
-    private suspend fun execute() {
-        _state.value = UiState(phase = Phase.ROOTING)
+    private suspend fun execute(run: Int) {
         try {
             val s = settings.state.value
             val check = DeviceGate.check(s.questModel)
@@ -352,14 +444,14 @@ class RootSession(
                 throw RootFailure("ADB shell is not the shell user. Got: $shellId")
             }
 
-            _state.update { it.copy(progress = "Checking root state…") }
+            updateRun(run) { it.copy(progress = "Checking root state…") }
             val preProbe = probeRoot()
             val alreadyRooted = preProbe.rooted
 
             if (alreadyRooted) {
                 log("OK", "Root is already active for this boot — skipping the exploit")
             } else {
-                _state.update { it.copy(progress = "Staging payload…") }
+                updateRun(run) { it.copy(progress = "Staging payload…") }
                 val payload = stagePayload()
                 val selectedAsset = s.questModel.asset
                 for ((index, file) in payload.withIndex()) {
@@ -395,12 +487,12 @@ class RootSession(
                         "/data/local/tmp/singularity-Magisk.apk"
                 )
 
-                _state.update { it.copy(progress = "Running the exploit…") }
+                updateRun(run) { it.copy(progress = "Running the exploit…") }
                 waitForSystemSettled()
                 runExploit()
             }
 
-            _state.update { it.copy(progress = "Verifying root and su…") }
+            updateRun(run) { it.copy(progress = "Verifying root and su…") }
             val probe = probeRoot()
             val result = runCatching {
                 adb.shell("cat /data/local/tmp/rootbeer_result 2>/dev/null").output.trim()
@@ -451,6 +543,9 @@ class RootSession(
             if (result.isNotBlank()) result.lineSequence().forEach { log("INFO", it) }
 
             var softRebooted = false
+            // Settle the badge as soon as root is proven. The Magisk launch,
+            // the zygote reload and the ADB reconnect after it must never leave
+            // the card spinning on "Rooting" once root is actually up.
             if (probe.viaDaemon) {
                 log(
                     "WARN",
@@ -458,30 +553,50 @@ class RootSession(
                         "Rootbeer uid-0 daemon (/data/local/tmp/rb_su)."
                 )
                 log("OK", "uid-0 daemon answered · SELinux ${probe.mode}")
-                _state.update {
+                updateRun(run) {
                     it.copy(
+                        phase = Phase.DONE,
                         rooted = true,
                         progress = "Root active (daemon)",
                         detail = "uid 0 · Rootbeer daemon (Magisk unavailable)",
+                        error = null,
                     )
                 }
             } else {
                 log("OK", "su ready · magiskd ${probe.magiskd.ifBlank { "?" }} · SELinux ${probe.mode}")
                 if (probe.suUid == "0") log("INFO", "su -c id -u -> 0")
                 if (probe.suPath.isNotBlank()) log("INFO", probe.suPath)
-                _state.update {
+                updateRun(run) {
                     it.copy(
+                        phase = Phase.DONE,
                         rooted = true,
+                        progress = "Root active",
                         detail = "uid 0 · magiskd ${probe.magiskd.ifBlank { "?" }} · ${probe.mode}",
+                        error = null,
                     )
                 }
 
+                // Re-read the switches here, not from the snapshot taken when
+                // the run started: turning "Soft reboot after root" off while
+                // the exploit is running must actually skip the reboot and let
+                // the session finish as rooted.
+                val live = settings.state.value
+                if (s.softReboot && !live.softReboot && !alreadyRooted) {
+                    log(
+                        "INFO",
+                        "Soft reboot was turned off during this run — ending without " +
+                            "restarting zygote."
+                    )
+                }
                 val magiskPkg = detectMagiskPackage()
-                if (s.softReboot || s.openMagisk) {
-                    stageMagiskLauncher(magiskPkg, if (s.softReboot && !alreadyRooted) 12 else 1)
+                if (live.softReboot || live.openMagisk) {
+                    stageMagiskLauncher(
+                        magiskPkg,
+                        if (live.softReboot && !alreadyRooted) 12 else 1,
+                    )
                 }
 
-                if (s.softReboot && !alreadyRooted) {
+                if (live.softReboot && !alreadyRooted) {
                     // A zygote restart is the point where a fragile magiskd
                     // dies. Make sure the uid-0 daemon is answering first, so
                     // root survives even if Magisk does not come back.
@@ -499,7 +614,7 @@ class RootSession(
                                 "root may not survive the zygote reload"
                         )
                     }
-                    _state.update { it.copy(progress = "Soft rebooting (zygote)…") }
+                    updateRun(run) { it.copy(progress = "Soft rebooting (zygote)…") }
                     if (magiskPkg != null) {
                         log("EXEC", "Arming the Magisk launcher for after the reload")
                         adb.shell(
@@ -517,7 +632,7 @@ class RootSession(
                     if (restart.isNotBlank()) log("INFO", restart)
                     log("INFO", "Zygote restart requested. Magisk opens when the UI is back.")
                     softRebooted = true
-                } else if (s.openMagisk) {
+                } else if (live.openMagisk) {
                     log("EXEC", "Opening Magisk")
                     adb.shell(
                         "su -c 'setsid /data/local/tmp/rootbeer_open_magisk.sh " +
@@ -544,17 +659,21 @@ class RootSession(
                         "Magisk did not survive the soft reboot; root is active through " +
                             "the uid-0 daemon."
                     )
-                    _state.update {
+                    updateRun(run) {
                         it.copy(
+                            phase = Phase.DONE,
                             rooted = true,
+                            progress = "Root active (daemon)",
                             detail = "uid 0 · Rootbeer daemon (after soft reboot)",
                         )
                     }
                 } else {
                     log("OK", "Root active after soft reboot · magiskd ${after.magiskd.ifBlank { "?" }}")
-                    _state.update {
+                    updateRun(run) {
                         it.copy(
+                            phase = Phase.DONE,
                             rooted = true,
+                            progress = "Root active",
                             detail = "uid 0 · magiskd ${after.magiskd.ifBlank { "?" }} · ${after.mode}",
                         )
                     }
@@ -564,9 +683,10 @@ class RootSession(
                 probe
             }
 
-            _state.update {
+            updateRun(run) {
                 it.copy(
                     phase = Phase.DONE,
+                    rooted = true,
                     progress = when {
                         finalProbe.viaDaemon -> "Root active (daemon)"
                         softRebooted -> "Soft reboot requested"
@@ -579,12 +699,14 @@ class RootSession(
         } catch (t: Throwable) {
             Log.e(TAG, "root flow failed", t)
             log("ERR", t.message ?: t.javaClass.simpleName)
-            _state.update {
-                it.copy(
-                    phase = Phase.FAILED,
-                    progress = "Failed",
-                    error = t.message ?: t.javaClass.simpleName,
-                )
+            if (run == generation.get()) {
+                _state.update {
+                    it.copy(
+                        phase = Phase.FAILED,
+                        progress = "Failed",
+                        error = t.message ?: t.javaClass.simpleName,
+                    )
+                }
             }
         }
     }
@@ -931,7 +1053,9 @@ class RootSession(
     }
 
     private fun log(tag: String, message: String) {
-        val time = TIME.format(Date())
+        // SimpleDateFormat is not thread-safe; checkRootStatus/probe logs can
+        // race with a running flow.
+        val time = synchronized(TIME) { TIME.format(Date()) }
         Log.i(TAG, "[$tag] $message")
         _state.update { current ->
             current.copy(logs = (current.logs + LogLine(time, tag, message)).takeLast(800))
@@ -940,7 +1064,7 @@ class RootSession(
 
     private fun appVersion(): String = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName
-    }.getOrNull().orEmpty().ifBlank { "1.12.1" }
+    }.getOrNull().orEmpty().ifBlank { "1.12.2.1" }
 
     private fun size(bytes: Long): String = when {
         bytes >= 1024 * 1024 -> String.format(Locale.US, "%.1f MB", bytes / 1024.0 / 1024.0)
