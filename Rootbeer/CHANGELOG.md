@@ -1,5 +1,46 @@
 # ROOTBEER changelog
 
+## v1.2.6 — Frida Server Doctor, Live System Monitor & 1-Tap Quick Actions (versionCode 27, tag 1.2.6)
+
+- **Frida Server Doctor (`FridaDoctor`, `FridaDoctorScreen`)**
+  - Added a live 7-check Frida server health audit: `frida-server` binary/mode/size,
+    running PID, `uid 0` check, `CAP_SYS_PTRACE` capability check, SELinux domain
+    (`u:r:magisk:s0` vs `shell`) & enforcement mode, TCP listener verification on
+    `127.0.0.1:27042` (`/proc/net/tcp` & `tcp6`), and `/data/local/tmp/re.frida.server`
+    ownership check.
+  - Added **1-Tap Repair & Restart** to stop stale instances, clear wedged
+    `re.frida.server` temp dirs, enforce `chmod 755`, reset logs, restart via
+    privileged root backend, and verify port `27042`.
+  - Added a live **Running target processes** list showing third-party app PIDs and
+    RSS memory with tap-to-copy package names for fast Frida attach.
+  - Added a direct **Open Frida Server Doctor** button inside `FridaScreen`.
+- **Live System Monitor (`SystemMonitorScreen`)**
+  - Real-time Quest headset telemetry: battery percentage & charging status, thermal
+    temperature (°C), uptime, RAM usage progress bar, and top memory-consuming
+    processes.
+- **Easier 1-Tap Navigation**
+  - Kept the clean 3-tab bottom bar (`Root`, `Rooty`, `Superuser`) and added a
+    scrollable **1-Tap Quick Actions Ribbon** right below the top bar for instant
+    access to Magisk Doctor, Frida Doctor, System Monitor, Modules, Root Shell,
+    Power, CPU, Tools, Mods, Home, and Settings.
+  - Added **Frida Server Doctor** and **Live System Monitor** to Home Quick Jump,
+    Tools, and the top-bar Quick Jump search dialog.
+- **Upfront Kernel & Firmware Compatibility Guidance (`KernelCompatibility`, `RootScreen`)**
+  - Displays headset kernel & OS build compatibility directly on the Root screen
+    before users even connect ADB or tap Root.
+  - Shows a clear, plain-English **Compatibility & Guidance** card whenever a
+    headset is on an unsupported kernel, patched HorizonOS build, or unsupported
+    device — comparing detected vs. supported versions, explaining why Lantern
+    refuses unverified kernels to prevent crashes, and offering 1-tap **Copy
+    device info**, **Check app updates**, and an in-app **Compatibility Guide**
+    dialog.
+  - Moves root error banners above the log output so failures are immediately
+    visible without scrolling.
+  - Added unit test coverage in `KernelCompatibilityTest`.
+- **Rooty Voice & Text Actions**
+  - Added `FRIDA_DOCTOR` and `SYSTEM_MONITOR` actions (33 total actions), with
+    matching unit test coverage in `FridaDoctorTest` and `RootyParserTest`.
+
 ## v1.2.4 — 1.2.3 navigation + 1.35 features (versionCode 26, tag 1.2.4)
 
 - Keeps the 1.2.3 root-first navigation: three fixed bottom tabs (Root, Rooty,

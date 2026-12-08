@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.HealthAndSafety
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SdStorage
@@ -91,9 +92,11 @@ fun ToolsScreen(
     rootStateRooted: Boolean,
     updateState: Updater.State,
     onOpenDoctor: () -> Unit,
+    onOpenFridaDoctor: () -> Unit,
     onOpenModules: () -> Unit,
     onOpenShell: () -> Unit,
     onOpenPower: () -> Unit,
+    onOpenMonitor: () -> Unit,
     onCheckUpdate: () -> Unit,
     onDownloadUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,
@@ -120,15 +123,27 @@ fun ToolsScreen(
                 )
                 ActionRow(
                     title = "Magisk Doctor",
-                    subtitle = "10-point live root & Magisk health audit, 1-tap repair, and Zygisk toggle",
+                    subtitle = "11-point live root & Magisk health audit, 1-tap repair, and Zygisk toggle",
                     icon = Icons.Rounded.HealthAndSafety,
                     onClick = onOpenDoctor,
+                )
+                ActionRow(
+                    title = "Frida Server Doctor",
+                    subtitle = "Live binary, uid 0, CAP_SYS_PTRACE, port 27042 check, 1-tap repair & PIDs",
+                    icon = Icons.Rounded.BugReport,
+                    onClick = onOpenFridaDoctor,
                 )
                 ActionRow(
                     title = "Magisk Modules",
                     subtitle = "Enable, disable, or mark installed Magisk modules for removal",
                     icon = Icons.Rounded.Extension,
                     onClick = onOpenModules,
+                )
+                ActionRow(
+                    title = "Live System Monitor",
+                    subtitle = "Real-time battery, thermals, RAM, uptime, and top processes",
+                    icon = Icons.Rounded.Memory,
+                    onClick = onOpenMonitor,
                 )
                 ActionRow(
                     title = "Root shell",
@@ -184,7 +199,7 @@ fun ToolsScreen(
             ToolPage.BACKUPS -> BackupPage(app, snackbarHostState)
             ToolPage.COMPAT -> CompatPage(app, snapshot, adbState, rootStateRooted)
             ToolPage.DIAGNOSTICS -> DiagnosticsPage(app, snapshot, settings, adbState, rootStateRooted)
-            ToolPage.FRIDA -> FridaScreen(app, adbState, snackbarHostState)
+            ToolPage.FRIDA -> FridaScreen(app, adbState, snackbarHostState, onOpenDoctor = onOpenFridaDoctor)
             ToolPage.UPDATE -> UpdatePage(
                 app = app,
                 state = updateState,

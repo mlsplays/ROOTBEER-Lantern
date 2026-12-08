@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
@@ -55,6 +56,7 @@ fun FridaScreen(
     app: RootbeerApp,
     adbState: AdbState,
     snackbarHostState: SnackbarHostState,
+    onOpenDoctor: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -219,6 +221,13 @@ fun FridaScreen(
                             .size(16.dp),
                         strokeWidth = 2.dp,
                     )
+                }
+            }
+            if (onOpenDoctor != null) {
+                OutlinedButton(onClick = onOpenDoctor) {
+                    Icon(Icons.Rounded.HealthAndSafety, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Open Frida Server Doctor")
                 }
             }
         }

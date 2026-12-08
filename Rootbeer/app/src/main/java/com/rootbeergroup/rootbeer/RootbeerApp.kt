@@ -9,6 +9,7 @@ import com.rootbeergroup.rootbeer.core.RootOps
 import com.rootbeergroup.rootbeer.core.RootStatus
 import com.rootbeergroup.rootbeer.cpu.CpuManager
 import com.rootbeergroup.rootbeer.data.SettingsStore
+import com.rootbeergroup.rootbeer.frida.FridaDoctor
 import com.rootbeergroup.rootbeer.frida.FridaManager
 import com.rootbeergroup.rootbeer.mods.ModManager
 import com.rootbeergroup.rootbeer.root.MagiskDoctor
@@ -49,6 +50,9 @@ class RootbeerApp : Application() {
     lateinit var frida: FridaManager
         private set
 
+    lateinit var fridaDoctor: FridaDoctor
+        private set
+
     lateinit var doctor: MagiskDoctor
         private set
 
@@ -75,6 +79,7 @@ class RootbeerApp : Application() {
         aiKeys = AiKeyStore(this)
         conversations = AiConversationStore(this)
         frida = FridaManager(this, adb, activity)
+        fridaDoctor = FridaDoctor(adb, frida, activity)
         doctor = MagiskDoctor(this, adb, activity)
     }
 }

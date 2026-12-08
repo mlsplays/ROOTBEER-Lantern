@@ -11,11 +11,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.DeveloperMode
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
@@ -64,9 +66,11 @@ fun HomeScreen(
     onNavigate: (Dest) -> Unit,
     onOpenRootFlow: () -> Unit,
     onOpenDoctor: () -> Unit,
+    onOpenFridaDoctor: () -> Unit,
     onOpenModules: () -> Unit,
     onOpenShell: () -> Unit,
     onOpenPower: () -> Unit,
+    onOpenMonitor: () -> Unit,
     onOpenRootApps: () -> Unit,
     onOpenCpu: () -> Unit,
     onCheckUpdate: () -> Unit,
@@ -156,11 +160,27 @@ fun HomeScreen(
                     onClick = onOpenDoctor,
                 )
                 QuickTile(
+                    title = "Frida Doctor",
+                    subtitle = "port & repair",
+                    icon = Icons.Rounded.BugReport,
+                    modifier = Modifier.weight(1f),
+                    onClick = onOpenFridaDoctor,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                QuickTile(
                     title = "Magisk Modules",
                     subtitle = "toggle & manage",
                     icon = Icons.Rounded.Extension,
                     modifier = Modifier.weight(1f),
                     onClick = onOpenModules,
+                )
+                QuickTile(
+                    title = "System Monitor",
+                    subtitle = "temps & RAM",
+                    icon = Icons.Rounded.Memory,
+                    modifier = Modifier.weight(1f),
+                    onClick = onOpenMonitor,
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

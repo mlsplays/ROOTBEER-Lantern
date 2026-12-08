@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,8 +25,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.HealthAndSafety
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Search
@@ -37,6 +41,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -75,6 +80,7 @@ import com.rootbeergroup.rootbeer.ui.AppsScreen
 import com.rootbeergroup.rootbeer.ui.CpuScreen
 import com.rootbeergroup.rootbeer.ui.Dest
 import com.rootbeergroup.rootbeer.ui.DeveloperScreen
+import com.rootbeergroup.rootbeer.ui.FridaDoctorScreen
 import com.rootbeergroup.rootbeer.ui.HomeScreen
 import com.rootbeergroup.rootbeer.ui.MagiskDoctorScreen
 import com.rootbeergroup.rootbeer.ui.MagiskModulesScreen
@@ -86,6 +92,7 @@ import com.rootbeergroup.rootbeer.ui.RootShellScreen
 import com.rootbeergroup.rootbeer.ui.RootbeerTheme
 import com.rootbeergroup.rootbeer.ui.SettingsScreen
 import com.rootbeergroup.rootbeer.ui.StatusDot
+import com.rootbeergroup.rootbeer.ui.SystemMonitorScreen
 import com.rootbeergroup.rootbeer.ui.ToolsScreen
 import com.rootbeergroup.rootbeer.ui.openMagiskApp
 import com.rootbeergroup.rootbeer.ui.openWirelessSettings
@@ -100,7 +107,9 @@ private enum class Sub(val title: String) {
     ROOT_SHELL("Root shell"),
     POWER("Power & Magisk"),
     MAGISK_DOCTOR("Magisk Doctor"),
+    FRIDA_DOCTOR("Frida Doctor"),
     MAGISK_MODULES("Magisk Modules"),
+    SYSTEM_MONITOR("System Monitor"),
 }
 
 class MainActivity : ComponentActivity() {
@@ -362,12 +371,93 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                     ) { padding ->
-                        Box(
+                        Column(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(padding),
                         ) {
                             val currentSub = sub
+                            if (currentSub == null) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { dest = Dest.TOOLS; sub = Sub.MAGISK_DOCTOR },
+                                        label = { Text("Magisk Doctor") },
+                                        leadingIcon = { Icon(Icons.Rounded.HealthAndSafety, null, Modifier.size(16.dp)) },
+                                    )
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { dest = Dest.TOOLS; sub = Sub.FRIDA_DOCTOR },
+                                        label = { Text("Frida Doctor") },
+                                        leadingIcon = { Icon(Icons.Rounded.BugReport, null, Modifier.size(16.dp)) },
+                                    )
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { dest = Dest.TOOLS; sub = Sub.SYSTEM_MONITOR },
+                                        label = { Text("Monitor") },
+                                        leadingIcon = { Icon(Icons.Rounded.Memory, null, Modifier.size(16.dp)) },
+                                    )
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { dest = Dest.TOOLS; sub = Sub.MAGISK_MODULES },
+                                        label = { Text("Modules") },
+                                        leadingIcon = { Icon(Icons.Rounded.Extension, null, Modifier.size(16.dp)) },
+                                    )
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { dest = Dest.TOOLS; sub = Sub.ROOT_SHELL },
+                                        label = { Text("Shell") },
+                                        leadingIcon = { Icon(Icons.Rounded.Terminal, null, Modifier.size(16.dp)) },
+                                    )
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { dest = Dest.TOOLS; sub = Sub.POWER },
+                                        label = { Text("Power") },
+                                        leadingIcon = { Icon(Icons.Rounded.PowerSettingsNew, null, Modifier.size(16.dp)) },
+                                    )
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { dest = Dest.ROOT; sub = Sub.CPU },
+                                        label = { Text("CPU") },
+                                        leadingIcon = { Icon(Icons.Rounded.Speed, null, Modifier.size(16.dp)) },
+                                    )
+                                    FilterChip(
+                                        selected = dest == Dest.TOOLS,
+                                        onClick = { openDestination(Dest.TOOLS) },
+                                        label = { Text("Tools") },
+                                        leadingIcon = { Icon(Icons.Rounded.Build, null, Modifier.size(16.dp)) },
+                                    )
+                                    FilterChip(
+                                        selected = dest == Dest.MODS,
+                                        onClick = { openDestination(Dest.MODS) },
+                                        label = { Text("Mods") },
+                                        leadingIcon = { Icon(Dest.MODS.icon, null, Modifier.size(16.dp)) },
+                                    )
+                                    FilterChip(
+                                        selected = dest == Dest.HOME,
+                                        onClick = { openDestination(Dest.HOME) },
+                                        label = { Text("Home") },
+                                        leadingIcon = { Icon(Dest.HOME.icon, null, Modifier.size(16.dp)) },
+                                    )
+                                    FilterChip(
+                                        selected = dest == Dest.SETTINGS,
+                                        onClick = { openDestination(Dest.SETTINGS) },
+                                        label = { Text("Settings") },
+                                        leadingIcon = { Icon(Icons.Rounded.Settings, null, Modifier.size(16.dp)) },
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                            ) {
                                 if (currentSub != null) {
                                     when (currentSub) {
                                         Sub.ROOT_FLOW -> RootScreen(
@@ -412,10 +502,19 @@ class MainActivity : ComponentActivity() {
                                             onOpenModules = { sub = Sub.MAGISK_MODULES },
                                             snackbarHostState = snackbarHostState,
                                         )
+                                        Sub.FRIDA_DOCTOR -> FridaDoctorScreen(
+                                            app = app,
+                                            adbState = adbState,
+                                            snackbarHostState = snackbarHostState,
+                                        )
                                         Sub.MAGISK_MODULES -> MagiskModulesScreen(
                                             app = app,
                                             adbState = adbState,
                                             snackbarHostState = snackbarHostState,
+                                        )
+                                        Sub.SYSTEM_MONITOR -> SystemMonitorScreen(
+                                            app = app,
+                                            adbState = adbState,
                                         )
                                     }
                                 } else {
@@ -435,6 +534,10 @@ class MainActivity : ComponentActivity() {
                                                 dest = Dest.TOOLS
                                                 sub = Sub.MAGISK_DOCTOR
                                             },
+                                            onOpenFridaDoctor = {
+                                                dest = Dest.TOOLS
+                                                sub = Sub.FRIDA_DOCTOR
+                                            },
                                             onOpenModules = {
                                                 dest = Dest.TOOLS
                                                 sub = Sub.MAGISK_MODULES
@@ -446,6 +549,10 @@ class MainActivity : ComponentActivity() {
                                             onOpenPower = {
                                                 dest = Dest.TOOLS
                                                 sub = Sub.POWER
+                                            },
+                                            onOpenMonitor = {
+                                                dest = Dest.TOOLS
+                                                sub = Sub.SYSTEM_MONITOR
                                             },
                                             onOpenRootApps = {
                                                 dest = Dest.APPS
@@ -490,9 +597,11 @@ class MainActivity : ComponentActivity() {
                                             rootStateRooted = rootAvailable,
                                             updateState = updateState,
                                             onOpenDoctor = { sub = Sub.MAGISK_DOCTOR },
+                                            onOpenFridaDoctor = { sub = Sub.FRIDA_DOCTOR },
                                             onOpenModules = { sub = Sub.MAGISK_MODULES },
                                             onOpenShell = { sub = Sub.ROOT_SHELL },
                                             onOpenPower = { sub = Sub.POWER },
+                                            onOpenMonitor = { sub = Sub.SYSTEM_MONITOR },
                                             onCheckUpdate = { app.updater.check() },
                                             onDownloadUpdate = { app.updater.download() },
                                             onInstallUpdate = installUpdate,
@@ -609,6 +718,16 @@ class MainActivity : ComponentActivity() {
                                                         sub = Sub.MAGISK_DOCTOR
                                                         true
                                                     }
+                                                    RootyAction.FRIDA_DOCTOR -> {
+                                                        dest = Dest.TOOLS
+                                                        sub = Sub.FRIDA_DOCTOR
+                                                        true
+                                                    }
+                                                    RootyAction.SYSTEM_MONITOR -> {
+                                                        dest = Dest.TOOLS
+                                                        sub = Sub.SYSTEM_MONITOR
+                                                        true
+                                                    }
                                                     RootyAction.MAGISK_MODULES -> {
                                                         dest = Dest.TOOLS
                                                         sub = Sub.MAGISK_MODULES
@@ -676,6 +795,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
+                    }
 
                     if (quickJumpOpen) {
                         var query by remember { mutableStateOf("") }
@@ -686,6 +806,12 @@ class MainActivity : ComponentActivity() {
                                 },
                                 Triple("Magisk Doctor", "10-point health audit, 1-tap repair & Zygisk", Icons.Rounded.HealthAndSafety) to {
                                     dest = Dest.TOOLS; sub = Sub.MAGISK_DOCTOR
+                                },
+                                Triple("Frida Server Doctor", "7-check Frida audit, port 27042, 1-tap repair & target PIDs", Icons.Rounded.BugReport) to {
+                                    dest = Dest.TOOLS; sub = Sub.FRIDA_DOCTOR
+                                },
+                                Triple("Live System Monitor", "Battery, thermals, RAM, uptime & top processes", Icons.Rounded.Memory) to {
+                                    dest = Dest.TOOLS; sub = Sub.SYSTEM_MONITOR
                                 },
                                 Triple("Magisk Modules", "Enable, disable & manage /data/adb/modules", Icons.Rounded.Extension) to {
                                     dest = Dest.TOOLS; sub = Sub.MAGISK_MODULES

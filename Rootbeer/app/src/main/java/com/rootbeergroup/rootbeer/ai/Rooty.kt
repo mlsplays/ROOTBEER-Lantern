@@ -183,6 +183,16 @@ enum class RootyAction(
         "Opening Magisk.",
         listOf("open magisk", "launch magisk"),
     ),
+    FRIDA_DOCTOR(
+        "Open Frida Doctor",
+        "Opening Frida Server Doctor.",
+        listOf("open frida doctor", "frida doctor", "repair frida", "fix frida", "check frida"),
+    ),
+    SYSTEM_MONITOR(
+        "Open System Monitor",
+        "Opening Live System Monitor.",
+        listOf("open system monitor", "system monitor", "show thermals", "show battery"),
+    ),
     HELP(
         "Help",
         "",

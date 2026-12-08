@@ -7,6 +7,7 @@ import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,11 +29,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -67,6 +72,9 @@ import androidx.compose.ui.unit.dp
 import com.rootbeergroup.rootbeer.RootbeerApp
 import com.rootbeergroup.rootbeer.adb.AdbState
 import com.rootbeergroup.rootbeer.data.AppSettings
+import com.rootbeergroup.rootbeer.root.CompatibilityReport
+import com.rootbeergroup.rootbeer.root.CompatibilityStatus
+import com.rootbeergroup.rootbeer.root.KernelCompatibility
 import com.rootbeergroup.rootbeer.root.RootSession
 import com.rootbeergroup.rootbeer.update.Updater
 import kotlinx.coroutines.launch
@@ -93,6 +101,8 @@ fun RootScreen(
 
     var showPairDialog by remember { mutableStateOf(false) }
     var pairDialogKey by remember { mutableStateOf(0) }
+    var showCompatGuide by remember { mutableStateOf(false) }
+    val compatibility = remember { KernelCompatibility.detectLocal() }
 
     DisposableEffect(rootState.phase, settings.keepScreenOn) {
         view.keepScreenOn = settings.keepScreenOn && rooting
@@ -120,6 +130,12 @@ fun RootScreen(
         scope.launch { snackbarHostState.showSnackbar("Log copied") }
     }
 
+    fun copyCompatibilityInfo() {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Rootbeer compatibility", compatibility.copyableSummary()))
+        scope.launch { snackbarHostState.showSnackbar("Device & kernel info copied") }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -131,6 +147,7 @@ fun RootScreen(
             settings = settings,
             adbState = adbState,
             rootState = rootState,
+            compatibility = compatibility,
             connected = connected,
             rooting = rooting,
             onRoot = { app.rootSession.start() },
@@ -151,7 +168,24 @@ fun RootScreen(
                     }
                 }
             },
+            onOpenCompatGuide = { showCompatGuide = true },
         )
+
+        if (!compatibility.isSupported || (rootState.error?.contains("kernel", ignoreCase = true) == true)) {
+            CompatibilityGuidanceCard(
+                report = compatibility,
+                onCopyInfo = { copyCompatibilityInfo() },
+                onCheckUpdate = onCheckUpdate,
+                onOpenGuide = { showCompatGuide = true },
+            )
+        }
+
+        if (rootState.error != null && !rooting) {
+            NoteBanner(
+                text = rootState.error,
+                tone = NoteTone.ERROR,
+            )
+        }
 
         if (updateState.shouldShowOnRoot()) {
             SectionCard(
@@ -224,15 +258,6 @@ fun RootScreen(
             onCopy = { copyLogs() },
         )
 
-        if (rootState.error != null && !rooting) {
-            Text(
-                text = rootState.error,
-                style = MaterialTheme.typography.bodySmall,
-                color = ErrRed,
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
-        }
-
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -287,6 +312,18 @@ fun RootScreen(
             },
         )
     }
+
+    if (showCompatGuide) {
+        CompatibilityGuideDialog(
+            report = compatibility,
+            onCopyInfo = { copyCompatibilityInfo() },
+            onCheckUpdate = {
+                showCompatGuide = false
+                onCheckUpdate()
+            },
+            onDismiss = { showCompatGuide = false },
+        )
+    }
 }
 
 private fun deviceLabel(): String {
@@ -306,6 +343,7 @@ private fun RootCard(
     settings: AppSettings,
     adbState: AdbState,
     rootState: RootSession.UiState,
+    compatibility: CompatibilityReport,
     connected: Boolean,
     rooting: Boolean,
     onRoot: () -> Unit,
@@ -314,6 +352,7 @@ private fun RootCard(
     onPair: () -> Unit,
     onCancel: () -> Unit,
     onOpenMagisk: () -> Unit,
+    onOpenCompatGuide: () -> Unit,
 ) {
     val phase = rootState.phase
     val done = phase == RootSession.Phase.DONE && rootState.rooted
@@ -422,6 +461,32 @@ private fun RootCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val compatColor = when (compatibility.status) {
+                        CompatibilityStatus.SUPPORTED -> OkGreen
+                        CompatibilityStatus.UNKNOWN -> MaterialTheme.colorScheme.onSurfaceVariant
+                        else -> ErrRed
+                    }
+                    Text(
+                        text = if (compatibility.isSupported) {
+                            "Kernel OK · ${compatibility.kernel}"
+                        } else {
+                            "${compatibility.headline} · ${compatibility.kernel.ifBlank { "unknown" }}"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = compatColor,
+                        textAlign = TextAlign.Center,
+                    )
+                    TextButton(
+                        onClick = onOpenCompatGuide,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    ) {
+                        Text("Details", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
             }
 
             Spacer(Modifier.height(2.dp))
@@ -780,6 +845,166 @@ private fun PairDialog(
         },
         dismissButton = {
             TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
+private fun CompatibilityGuidanceCard(
+    report: CompatibilityReport,
+    onCopyInfo: () -> Unit,
+    onCheckUpdate: () -> Unit,
+    onOpenGuide: () -> Unit,
+) {
+    val isUnknown = report.status == CompatibilityStatus.UNKNOWN
+    SectionCard(
+        title = report.headline,
+        subtitle = report.summary,
+    ) {
+        KeyValueRow("Headset", "${report.deviceDisplay} (${report.device.ifBlank { "?" }})", mono = true)
+        KeyValueRow("Detected kernel", report.kernel.ifBlank { "unreadable" }, mono = true)
+        KeyValueRow("OS build", report.osBuild.ifBlank { "unreadable" }, mono = true)
+        KeyValueRow(
+            "Supported kernels",
+            RootSession.SUPPORTED_KERNELS.joinToString("\n"),
+            mono = true,
+        )
+
+        if (report.guidance.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "What you can do",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                report.guidance.forEach { step ->
+                    Text(
+                        text = "• $step",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(onClick = onCopyInfo, shape = CircleShape) {
+                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Copy device info")
+            }
+            OutlinedButton(onClick = onCheckUpdate, shape = CircleShape) {
+                Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Check app updates")
+            }
+            OutlinedButton(onClick = onOpenGuide, shape = CircleShape) {
+                Icon(
+                    if (isUnknown) Icons.Rounded.Info else Icons.Rounded.HelpOutline,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Compatibility guide")
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompatibilityGuideDialog(
+    report: CompatibilityReport,
+    onCopyInfo: () -> Unit,
+    onCheckUpdate: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Kernel & Firmware Compatibility") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Why does ROOTBEER check your kernel?",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Lantern only runs on verified Meta Quest 3 (eureka) and Quest 3S (panther) " +
+                        "HorizonOS 2.10 kernels. Running on a different or patched kernel is blocked " +
+                        "automatically to prevent headset crashes or unexpected reboots.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                Text(
+                    text = "Your headset",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Device: ${report.deviceDisplay} (${report.device.ifBlank { "?" }})\n" +
+                        "Kernel: ${report.kernel.ifBlank { "?" }}\n" +
+                        "OS build: ${report.osBuild.ifBlank { "?" }}\n" +
+                        "Status: ${report.headline}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                )
+
+                Text(
+                    text = "Supported kernels (Quest 3 & Quest 3S)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = RootSession.SUPPORTED_KERNELS.joinToString("\n") { "• $it" },
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                )
+
+                Text(
+                    text = "Known patched HorizonOS builds",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "• 53145330034700520 (Quest 3)\n• 4183210022500610 (Quest 3S)",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = ErrRed,
+                )
+
+                Text(
+                    text = "Good to know",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "• Factory resetting a Quest does NOT downgrade HorizonOS.\n" +
+                        "• If your headset is currently supported, avoid installing system updates.\n" +
+                        "• Check app updates periodically in case new releases add guidance or features.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onCheckUpdate) { Text("Check updates") }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onCopyInfo) { Text("Copy info") }
+                TextButton(onClick = onDismiss) { Text("Close") }
+            }
         },
     )
 }

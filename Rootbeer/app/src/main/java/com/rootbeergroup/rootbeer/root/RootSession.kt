@@ -459,17 +459,17 @@ class RootSession(
                 log("INFO", "Device kernel: ${kernelRelease.ifBlank { "?" }} · OS build: ${osBuild.ifBlank { "?" }}")
                 if (osBuild in PATCHED_OS_BUILDS) {
                     throw RootFailure(
-                        "Unsupported patched firmware detected (${target.device}, build $osBuild, " +
-                            "kernel ${kernelRelease.ifBlank { "?" }}). Meta patched CVE-2026-98260 " +
-                            "in this update; Lantern cannot safely root it."
+                        "Unsupported patched firmware on ${target.device} (OS build $osBuild, " +
+                            "kernel ${kernelRelease.ifBlank { "?" }}). Meta patched this HorizonOS build, " +
+                            "so Lantern cannot root it. See the Compatibility card above for details."
                     )
                 }
                 if (kernelRelease.isNotBlank() && kernelRelease !in SUPPORTED_KERNELS) {
                     throw RootFailure(
-                        "Kernel mismatch on ${target.device} (${target.codename}): running " +
-                            "'$kernelRelease' (OS build ${osBuild.ifBlank { "?" }}), but Lantern is " +
-                            "calibrated only for ${SUPPORTED_KERNELS.joinToString(" or ")}. " +
-                            "Refusing to run against unverified kernel addresses to prevent a kernel panic."
+                        "Kernel not supported on ${target.device} (${target.codename}): detected " +
+                            "'$kernelRelease' (OS build ${osBuild.ifBlank { "?" }}). Supported kernels: " +
+                            "${SUPPORTED_KERNELS.joinToString(" or ")}. Stopped safely to avoid a crash " +
+                            "or reboot — check the Compatibility card above for guidance."
                     )
                 }
                 _state.update { it.copy(progress = "Staging ${target.label}…") }
@@ -1283,7 +1283,7 @@ class RootSession(
 
     private fun appVersion(): String = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName
-    }.getOrNull().orEmpty().ifBlank { "1.2.4" }
+    }.getOrNull().orEmpty().ifBlank { "1.2.6" }
 
     /** Reads session.log plus only the new bytes of the tmpfs fallback log. */
     private suspend fun readSessionLogs(fallbackOffset: Long): String = runCatching {

@@ -113,8 +113,8 @@ class RootyParserTest {
     }
 
     @Test
-    fun `all 31 actions parse from their first example`() {
-        assertEquals(31, RootyAction.entries.size)
+    fun `all 33 actions parse from their first example`() {
+        assertEquals(33, RootyAction.entries.size)
         RootyAction.entries.forEach { action ->
             assertEquals(action, actionOf("Hey Rooty, ${action.examples.first()}"))
         }
@@ -128,12 +128,14 @@ class RootyParserTest {
         assertEquals(RootyAction.POWER_CONTROLS, actionOf("Hey Rooty, open power controls"))
         assertEquals(RootyAction.RESTART_MAGISK, actionOf("Hey Rooty, restart magisk"))
         assertEquals(RootyAction.OPEN_MAGISK, actionOf("Hey Rooty, open magisk"))
+        assertEquals(RootyAction.FRIDA_DOCTOR, actionOf("Hey Rooty, fix frida"))
+        assertEquals(RootyAction.SYSTEM_MONITOR, actionOf("Hey Rooty, system monitor"))
     }
 
     @Test
     fun `status and help are spoken dynamically`() {
         assertTrue(RootyAction.STATUS.spoken.isEmpty())
         assertTrue(RootyAction.HELP.spoken.isEmpty())
-        assertTrue(RootyParser.helpText().contains("31 actions"))
+        assertTrue(RootyParser.helpText().contains("33 actions"))
     }
 }
