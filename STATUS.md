@@ -855,3 +855,10 @@ Release tag: `1.12.2.1`. App versionName: `1.2.2.1`, versionCode 7.
   same code with the temporary test hook still present had launched without a
   crash; the failed run settled as FAILED on the ADB authorization error
   instead of staying on "Rooting".
+### V1.2.2.1 publication
+- Tag `1.12.2.1` pushed at `cc5c721`; release published:
+  https://github.com/mlsplays/ROOTBEER-Lantern/releases/tag/1.12.2.1
+- Asset `Rootbeer-1.2.2.1-release.apk`, 71,131,352 bytes, GitHub digest
+  `sha256:8167e8059ec353315144968640836705d0e6ad97f450141dfeab1c99f38fc80d`,
+  matching `dist/`.
+- `/releases/latest` returns `1.12.2.1`.
