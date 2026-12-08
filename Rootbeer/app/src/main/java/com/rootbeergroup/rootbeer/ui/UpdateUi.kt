@@ -160,6 +160,13 @@ fun UpdateStatus(
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
+                if (!state.silentError.isNullOrBlank()) {
+                    Text(
+                        text = "Silent install unavailable (${state.silentError}). Use Android's installer below.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = WarnAmber,
+                    )
+                }
                 Button(onClick = onInstall, shape = CircleShape) {
                     Icon(
                         imageVector = Icons.Rounded.SystemUpdate,
@@ -174,6 +181,39 @@ fun UpdateStatus(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+
+            is Updater.State.Installing -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text(
+                        text = "Installing V${state.version} silently via root/ADB…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            is Updater.State.Installed -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = OkGreen,
+                        modifier = Modifier.size(17.dp),
+                    )
+                    Text(
+                        text = "V${state.version} installed. Reopen Rootbeer if it did not restart automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
             is Updater.State.Error -> {

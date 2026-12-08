@@ -65,7 +65,7 @@ class RootbeerApp : Application() {
         adb = AdbController(this, settings)
         rootSession = RootSession(this, adb, settings)
         activity = ActivityLog(this)
-        updater = Updater(this, activity)
+        updater = Updater(this, adb, activity)
         cpu = CpuManager(this, activity, adb)
         mods = ModManager(this, activity)
         aiKeys = AiKeyStore(this)

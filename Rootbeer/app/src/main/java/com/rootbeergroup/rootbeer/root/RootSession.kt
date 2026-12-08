@@ -1214,7 +1214,7 @@ class RootSession(
 
     private fun appVersion(): String = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName
-    }.getOrNull().orEmpty().ifBlank { "1.29" }
+    }.getOrNull().orEmpty().ifBlank { "1.30" }
 
     /** Reads session.log plus only the new bytes of the tmpfs fallback log. */
     private suspend fun readSessionLogs(fallbackOffset: Long): String = runCatching {

@@ -1,5 +1,22 @@
 # ROOTBEER changelog
 
+## v1.30 — resilient OTA updater & silent root/ADB installs (versionCode 23)
+
+- **OTA Updater & PackageManager downgrade protection**
+  - Added `RootInstaller` (`pm install -r -d --user 0`) for silent OTA installs
+    whenever root (`rb_su` / Magisk `su`) or wireless ADB is connected, so
+    updates install without a prompt and can cross `versionCode` jumps cleanly
+    instead of being denied by Android's `PackageManager`.
+  - Added explicit `longVersionCode` verification in `Updater.verifyPackage()`
+    so non-rooted headsets get a clear, actionable message whenever an incoming
+    APK has a lower `versionCode` than the installed build.
+  - Kept `BuildConfig.RELEASE_TAG` comparison in `Updater.currentRelease()` so
+    display `versionName` and GitHub release tags never drift and re-offer the
+    same build.
+  - Updated `UpdateUi` to show live silent-install progress (`Installing` /
+    `Installed`) and fallback details if silent install is unavailable.
+  - Bumped to `versionName` 1.30 / `versionCode` 23 and added `UpdaterTest`.
+
 ## v1.2.9 — release-signed rebuild of 1.29 (versionCode 22, tag 1.29.1)
 
 - Rebuilt the 1.29 source with the Rootbeer release key. The published 1.29 APK

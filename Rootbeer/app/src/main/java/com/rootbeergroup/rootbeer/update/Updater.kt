@@ -3,13 +3,15 @@ package com.rootbeergroup.rootbeer.update
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
 import android.util.Log
-import com.rootbeergroup.rootbeer.core.ActivityLog
 import androidx.core.content.FileProvider
 import com.rootbeergroup.rootbeer.BuildConfig
+import com.rootbeergroup.rootbeer.adb.AdbController
+import com.rootbeergroup.rootbeer.core.ActivityLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,6 +25,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -30,13 +33,21 @@ import java.util.concurrent.atomic.AtomicBoolean
  * In-app updater for the GitHub release channel.
  *
  * The release page is the source of truth: a newer `tag_name`/`name` than the
- * installed `versionName`, together with an `.apk` asset, means an update is
- * available. The APK is downloaded into the app cache, checked for the right
- * package name, then handed to Android's package installer through a
- * FileProvider. Android itself refuses the install if the signing key differs,
- * so the app can never be "updated" to a foreign build.
+ * installed `RELEASE_TAG` / `versionName`, together with an `.apk` asset, means
+ * an update is available. The APK is downloaded into the app cache and checked
+ * for package name, signing certificate, and versionCode compatibility.
+ *
+ * When wireless ADB / root is connected, the update installs silently via
+ * `pm install -r -d --user 0` (which also handles versionCode jumps across
+ * branches). Otherwise, Android's package installer is used through a
+ * FileProvider.
  */
-class Updater(private val context: Context, private val log: ActivityLog? = null) {
+class Updater(
+    private val context: Context,
+    adb: AdbController,
+    private val log: ActivityLog? = null,
+) {
+    private val rootInstaller = RootInstaller(adb)
 
     sealed interface State {
         data object Idle : State
@@ -56,7 +67,13 @@ class Updater(private val context: Context, private val log: ActivityLog? = null
             val progress: Float
                 get() = if (total > 0) (copied.toFloat() / total).coerceIn(0f, 1f) else 0f
         }
-        data class Ready(val version: String, val apk: File) : State
+        data class Ready(
+            val version: String,
+            val apk: File,
+            val silentError: String? = null,
+        ) : State
+        data class Installing(val version: String) : State
+        data class Installed(val version: String) : State
         data class Error(val message: String) : State
     }
 
@@ -75,7 +92,8 @@ class Updater(private val context: Context, private val log: ActivityLog? = null
     /**
      * Release tag this build was published under. It can differ from
      * [currentVersion] (the display name), so OTA compares against the tag;
-     * otherwise a 1.2.9 build from tag 1.29.1 would keep offering itself.
+     * otherwise a build whose display name differs from its tag would keep
+     * offering itself.
      */
     fun currentRelease(): String =
         BuildConfig.RELEASE_TAG.ifBlank { currentVersion() }
@@ -97,7 +115,7 @@ class Updater(private val context: Context, private val log: ActivityLog? = null
                 )
                 if (!isNewer(latest, current)) {
                     _state.value = State.UpToDate(display, latest)
-                    log?.record("UPDATE", "No update available", "current=$display latest=$latest")
+                    log?.record("UPDATE", "No update available", "current=$current latest=$latest")
                 } else if (release.apkUrl == null) {
                     _state.value = State.Error(
                         "Release ${release.version} has no APK asset yet. Try again in a minute."
@@ -169,10 +187,41 @@ class Updater(private val context: Context, private val log: ActivityLog? = null
                     conn.disconnect()
                 }
 
-                verifyPackage(apk)
-                Log.i(TAG, "downloaded V${available.version} (${apk.length()} bytes)")
+                val check = verifyPackage(apk)
+                Log.i(
+                    TAG,
+                    "downloaded V${available.version} (${apk.length()} bytes, " +
+                        "versionCode ${check.incomingCode} vs installed ${check.installedCode})"
+                )
                 log?.record("UPDATE", "Downloaded ${available.version}", "${apk.length()} bytes")
-                _state.value = State.Ready(available.version, apk)
+
+                val backend = rootInstaller.availableBackend()
+                if (backend != null) {
+                    _state.value = State.Installing(available.version)
+                    val err = rootInstaller.install(apk, allowDowngrade = check.isDowngrade)
+                    if (err == null) {
+                        log?.record("UPDATE", "Installed ${available.version}", "silent install")
+                        _state.value = State.Installed(available.version)
+                    } else if (check.isDowngrade) {
+                        throw IOException(
+                            "Package versionCode (${check.incomingCode}) is lower than installed " +
+                                "(${check.installedCode}) and silent install failed ($err). " +
+                                "Uninstall Rootbeer first, then install V${available.version}."
+                        )
+                    } else {
+                        Log.w(TAG, "silent install failed, falling back to installer: $err")
+                        _state.value = State.Ready(available.version, apk, silentError = err)
+                    }
+                } else if (check.isDowngrade) {
+                    throw IOException(
+                        "V${available.version} has a lower versionCode (${check.incomingCode}) " +
+                            "than this installed build (${check.installedCode}), so Android's " +
+                            "package installer will deny it. Connect wireless ADB / Root and " +
+                            "retry to install automatically with -d, or uninstall and reinstall cleanly."
+                    )
+                } else {
+                    _state.value = State.Ready(available.version, apk)
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "update download failed", e)
                 log?.record("UPDATE", "Update download failed", describe(e), ok = false)
@@ -340,39 +389,53 @@ class Updater(private val context: Context, private val log: ActivityLog? = null
             setRequestProperty("User-Agent", "Rootbeer-Android/${currentVersion()}")
         }
 
+    private data class PackageCheck(
+        val incomingCode: Long,
+        val installedCode: Long,
+    ) {
+        val isDowngrade: Boolean get() = incomingCode < installedCode
+    }
+
     /**
-     * Refuses an APK that is not the same package. Signature compatibility is
-     * enforced by the platform installer itself.
+     * Refuses an APK that is not the same package or certificate, and reports
+     * whether the incoming versionCode is lower than the installed build so
+     * PackageManager downgrade denials are handled cleanly.
      */
-    private fun verifyPackage(apk: File) {
+    private fun verifyPackage(apk: File): PackageCheck {
         val flags = PackageManager.GET_SIGNING_CERTIFICATES
-        val info = context.packageManager.getPackageArchiveInfo(apk.absolutePath, flags)
+        val pm = context.packageManager
+        val info = pm.getPackageArchiveInfo(apk.absolutePath, flags)
             ?: throw IOException("The downloaded file is not a valid APK")
-        val incomingSigner = signerDigest(info)
-        val installedInfo = context.packageManager.getPackageInfo(
-            context.packageName,
-            PackageManager.GET_SIGNING_CERTIFICATES,
-        )
-        if (incomingSigner == null ||
-            !incomingSigner.equals(signerDigest(installedInfo), ignoreCase = true)
-        ) {
-            throw IOException(
-                "The downloaded APK is signed with a different certificate; Android would " +
-                    "refuse to install it."
-            )
-        }
         if (info.packageName != context.packageName) {
             throw IOException(
                 "The downloaded APK belongs to ${info.packageName}, not ${context.packageName}"
             )
         }
+        val installedInfo = pm.getPackageInfo(context.packageName, flags)
+        val expected = signerDigests(installedInfo)
+        val actual = signerDigests(info)
+        if (expected.isEmpty() || actual.isEmpty()) {
+            throw IOException("Could not read the APK signing certificate")
+        }
+        if (expected != actual) {
+            throw IOException(
+                "The downloaded APK is signed with a different certificate; Android would " +
+                    "refuse to install it. Uninstall the current build to switch signing keys."
+            )
+        }
+        return PackageCheck(
+            incomingCode = info.longVersionCode,
+            installedCode = installedInfo.longVersionCode,
+        )
     }
 
-    private fun signerDigest(info: android.content.pm.PackageInfo): String? {
-        val certificate = info.signingInfo?.apkContentsSigners?.firstOrNull() ?: return null
-        return java.security.MessageDigest.getInstance("SHA-256")
-            .digest(certificate.toByteArray())
-            .joinToString("") { "%02x".format(it) }
+    private fun signerDigests(info: PackageInfo?): Set<String> {
+        val signing = info?.signingInfo ?: return emptySet()
+        return signing.apkContentsSigners.filterNotNull().map { cert ->
+            MessageDigest.getInstance("SHA-256")
+                .digest(cert.toByteArray())
+                .joinToString("") { "%02x".format(it) }
+        }.toSet()
     }
 
     private fun describe(e: Exception): String {
