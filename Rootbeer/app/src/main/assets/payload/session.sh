@@ -223,7 +223,7 @@ if [ "$MAGISK_ATTEMPT" = yes ]; then
     MIRROR_ID=$(stat -Lc '%d:%i' /system/bin/magisk 2>/dev/null)
     DAEMON_ID=$(stat -Lc '%d:%i' "/proc/$MAGISK_PID/exe" 2>/dev/null)
     if [ -n "$MIRROR_ID" ] && [ "$MIRROR_ID" = "$DAEMON_ID" ]; then
-      if timeout 8 /system/bin/su -c 'id -u' 2>/dev/null | grep -qx 0; then
+      if timeout -k 2 8 /system/bin/su -c 'id -u' 2>/dev/null | grep -qx 0; then
         MIRROR_ACTIVE=yes
       fi
     else
@@ -255,17 +255,13 @@ if [ "$MAGISK_ATTEMPT" = yes ]; then
   fi
   echo "submount_rc=$submount_rc"
   ls -l /system/bin/su 2>&1
-  # Exercise the exact path the app uses: drop to the app's uid and ask su for
-  # root. Root-only `su -c id` passes even with a stale magisk64 inode, so this
-  # is the check that catches a broken mirror before the UI reports success.
-  APPUID=$(pm list packages -U com.rootbeergroup.rootbeer 2>/dev/null |
-    sed -n 's/.*uid:\([0-9]*\).*/\1/p' | head -n 1)
-  if [ -n "$APPUID" ]; then
-    echo -n "app_uid_su="
-    timeout 10 /data/local/tmp/asuid "$APPUID" /system/bin/su -c 'id -u' 2>&1
-    echo "app_uid_su_rc=$?"
-  fi
-  timeout 15 /system/bin/su -c 'id' 2>&1
+  # Never ask su as the app uid here. The Magisk prompt cannot render in VR,
+  # so the request blocks until the manager answers — `timeout` does not save
+  # it because the client ignores SIGTERM — and session.sh never reaches
+  # SESSION_DONE while session.log already proves root is live. The app-side
+  # verification runs su over ADB (allowed), so this probe is unnecessary; the
+  # namespace check below covers mirror visibility without triggering a prompt.
+  timeout -k 2 15 /system/bin/su -c 'id' 2>&1
   echo "init_su_rc=$?"
 
   echo "===== verify (zygote ns) ====="
@@ -273,7 +269,7 @@ if [ "$MAGISK_ATTEMPT" = yes ]; then
     /data/adb/magisk/busybox nsenter -t "$ZY" -m -- sh -c '
       echo "ns=$(readlink /proc/self/ns/mnt)"
       ls -l /system/bin/su 2>&1
-      timeout 15 /system/bin/su -c id 2>&1
+      timeout -k 2 15 /system/bin/su -c id 2>&1
       echo "zygote_su_rc=$?"
     ' 2>&1
   fi
@@ -307,7 +303,7 @@ fi
 # daemon that was started at the top is the backend. The daemon stays running
 # as a hot spare even when Magisk wins, so root survives a later magiskd death
 # or zygote restart.
-if [ -x /system/bin/su ] && timeout 10 /system/bin/su -c 'id -u' 2>/dev/null | grep -qx 0; then
+if [ -x /system/bin/su ] && timeout -k 2 10 /system/bin/su -c 'id -u' 2>/dev/null | grep -qx 0; then
   FALLBACK=magisk
 elif [ "$DAEMON_ROOT" = yes ]; then
   echo "Magisk su is not usable; using the uid-0 fallback daemon"

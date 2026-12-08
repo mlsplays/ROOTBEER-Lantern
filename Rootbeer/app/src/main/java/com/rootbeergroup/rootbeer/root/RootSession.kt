@@ -337,7 +337,7 @@ class RootSession(
             ""
         } else {
             runCatching {
-                adb.shell("timeout 8 su -c 'id -u' 2>/dev/null").output.trim()
+                adb.shell("timeout -k 2 8 su -c 'id -u' 2>/dev/null").output.trim()
             }.getOrDefault("")
         }
         val magiskRooted = suUid == "0" ||
@@ -904,6 +904,15 @@ class RootSession(
                 return null
             }
 
+            // The session epilogue can stall on a Magisk su prompt that cannot
+            // render in VR. The payload has already finished at that point, so
+            // stop waiting as soon as root actually answers: the card must
+            // settle on Rooted even if session.sh never prints SESSION_DONE.
+            if (text.contains("payload_rc=0") && probeRoot().rooted) {
+                log("OK", "Root is live; not waiting for the session epilogue")
+                return null
+            }
+
             val early = runCatching {
                 adb.shell("cat /data/local/tmp/rootbeer_exploit.log 2>/dev/null").output
             }.getOrDefault("")
@@ -1064,7 +1073,7 @@ class RootSession(
 
     private fun appVersion(): String = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName
-    }.getOrNull().orEmpty().ifBlank { "1.12.2.1" }
+    }.getOrNull().orEmpty().ifBlank { "1.2.2.2" }
 
     private fun size(bytes: Long): String = when {
         bytes >= 1024 * 1024 -> String.format(Locale.US, "%.1f MB", bytes / 1024.0 / 1024.0)

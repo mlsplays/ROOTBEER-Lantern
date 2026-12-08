@@ -862,3 +862,33 @@ Release tag: `1.12.2.1`. App versionName: `1.2.2.1`, versionCode 7.
   `sha256:8167e8059ec353315144968640836705d0e6ad97f450141dfeab1c99f38fc80d`,
   matching `dist/`.
 - `/releases/latest` returns `1.12.2.1`.
+## 2026-12-07 V1.2.2.2 - payload stall follow-up
+
+Release tag: `1.12.2.2`. App versionName: `1.2.2.2`, versionCode 8.
+
+### Why 1.2.2.1 could still look stuck
+- `session.sh` invoked `su` as Rootbeer's own uid (`app_uid_su=`) before
+  the Magisk policy rows were seeded. The Magisk prompt cannot render in VR, so
+  the request blocked until the manager answered; the client ignores SIGTERM,
+  so `timeout` did not return and the script never reached `SESSION_DONE`.
+- The app's exploit watcher only left the `Rooting` state on `SESSION_DONE`
+  or the four-minute window, even though `payload_rc=0`, `magiskd` and
+  `enforce=0` already proved root was live.
+
+### Fix
+- Removed the app-uid `su` probe from `session.sh`. The root-level su check
+  and the namespace visibility check still validate the mirror, and neither
+  can open a prompt.
+- `RootSession` now stops waiting as soon as `payload_rc=0` is in the
+  session log and a probe answers rooted, then runs the normal verification and
+  settles on Rooted. A slow or blocked epilogue can no longer hold the card.
+- All `su` invocations under `timeout` now use `timeout -k 2` so a signal
+  that is ignored cannot park the script forever.
+
+### V1.2.2.2 artifact
+- `dist/Rootbeer-1.2.2.2-release.apk` (signed), 71,131,416 bytes, SHA-256
+  `78b9890027cfcec5de5f7576423d9e9a77bbdb11b25b879fd4f782d83488fe09`,
+  certificate SHA-256
+  `91a32341965a65ddf08b11250cc9457c1896a2d950b26c89c383bd4b0c78e00d`.
+- Installed on the Quest 3 test unit as versionCode 8 / 1.2.2.2; on launch it
+  reported `Root is active for this boot · magiskd 8190 · Permissive`.
