@@ -812,3 +812,12 @@ answer", and stops a stale `/system/bin` mirror from reporting false success.
   `91a32341965a65ddf08b11250cc9457c1896a2d950b26c89c383bd4b0c78e00d`.
 - Installed on the Quest 3 test unit as `versionCode 6` / `1.12.2`; launch and
   navigation produce no `FATAL EXCEPTION` and no ANR.
+### V1.12.2 publication
+
+- Committed on `release/1.12` (`6aa6575`) and tagged `1.12.2`; published:
+  <https://github.com/mlsplays/ROOTBEER-Lantern/releases/tag/1.12.2>.
+- Asset `Rootbeer-1.12.2-release.apk`, 71,114,972 bytes, digest
+  `sha256:06062b5cd163c5916b6a95a7764680d4a49eaa5d1a603b36bb78f8070ca15792`,
+  matching `dist/`.
+- `/releases/latest` returns `1.12.2`; the installed 1.12.2 logs
+  `latest=1.12.2 current=1.12.2 newer=false apk=true`.
