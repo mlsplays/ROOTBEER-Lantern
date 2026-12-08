@@ -54,6 +54,7 @@ import com.rootbeergroup.rootbeer.ui.Dest
 import com.rootbeergroup.rootbeer.ui.HomeScreen
 import com.rootbeergroup.rootbeer.ui.ModsScreen
 import com.rootbeergroup.rootbeer.ui.OkGreen
+import com.rootbeergroup.rootbeer.ui.PairDialog
 import com.rootbeergroup.rootbeer.ui.RootScreen
 import com.rootbeergroup.rootbeer.ui.RootbeerTheme
 import com.rootbeergroup.rootbeer.ui.SettingsScreen
@@ -87,8 +88,31 @@ class MainActivity : ComponentActivity() {
                 var dest by rememberSaveable { mutableStateOf(Dest.HOME) }
                 var sub by rememberSaveable { mutableStateOf<String?>(null) }
                 var pendingApps by remember { mutableStateOf(launchedForApps) }
+                var showPairDialog by remember { mutableStateOf(false) }
+                var pairDialogKey by remember { mutableStateOf(0) }
 
                 val connected = adbState is AdbState.Connected
+
+                // One pairing/connect path for every screen. Pairing is only
+                // requested when adbd says the key is unknown, so the common
+                // case is a single tap that reuses the stored key.
+                val connectAdb: () -> Unit = {
+                    scope.launch {
+                        when (val result = app.adb.connect()) {
+                            is AdbState.Error -> snackbarHostState.showSnackbar(result.message)
+                            AdbState.NeedsPairing, AdbState.Unauthorized -> {
+                                pairDialogKey++
+                                showPairDialog = true
+                            }
+                            is AdbState.Connected -> app.rootSession.checkRootStatus()
+                            else -> Unit
+                        }
+                    }
+                }
+                val pairAdb: () -> Unit = {
+                    pairDialogKey++
+                    showPairDialog = true
+                }
 
                 LaunchedEffect(Unit) {
                     app.rootSession.recoverOrphaned()
@@ -294,6 +318,9 @@ class MainActivity : ComponentActivity() {
                                 adbState = adbState,
                                 rootState = rootState,
                                 updateState = updateState,
+                                onConnectAdb = connectAdb,
+                                onPairAdb = pairAdb,
+                                onDisconnectAdb = { scope.launch { app.adb.disconnect() } },
                                 onNavigate = { target ->
                                     if (target != Dest.ROOT || connected) {
                                         dest = target
@@ -349,6 +376,8 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 onOpenApps = { sub = "apps" },
+                                onConnectAdb = connectAdb,
+                                onPairAdb = pairAdb,
                             )
 
                             else -> ToolsScreen(
@@ -357,6 +386,15 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     }
+                }
+
+                if (showPairDialog) {
+                    PairDialog(
+                        key = pairDialogKey,
+                        onDismiss = { showPairDialog = false },
+                        onPair = { code, port -> app.adb.pairWithCode(code, port) },
+                        snackbarHostState = snackbarHostState,
+                    )
                 }
             }
         }

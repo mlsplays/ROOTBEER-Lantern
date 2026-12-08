@@ -39,6 +39,8 @@ enum class QuestModel(
         // sits one below it.  (Applying the Quest 3 floor here would refuse
         // every Quest 3S build, whose incrementals are an order smaller.)
         minIncremental = 4_183_210_015_200_609L,
+        // 4183210.02250.0610 -> 4183210022500610, fully patched on 3S.
+        maxIncrementalExclusive = 4_183_210_022_500_610L,
     );
 
     companion object {
@@ -138,8 +140,7 @@ object DeviceGate {
             selected.maxIncrementalExclusive != null &&
                 buildValue >= selected.maxIncrementalExclusive ->
                 "Build $build is fully patched against CVE-2026-98260, so " +
-                    "Rootbeer cannot root it. Downgrading is not supported; " +
-                    "ROOTBEER-Valkyrie is the only option on this firmware."
+                    "Rootbeer cannot root it. Downgrading is not supported."
             else -> null
         }
 

@@ -16,11 +16,14 @@ import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -51,6 +54,9 @@ fun HomeScreen(
     adbState: AdbState,
     rootState: RootSession.UiState,
     updateState: Updater.State,
+    onConnectAdb: () -> Unit,
+    onPairAdb: () -> Unit,
+    onDisconnectAdb: () -> Unit,
     onNavigate: (Dest) -> Unit,
     onOpenSettings: () -> Unit,
     onCheckUpdate: () -> Unit,
@@ -194,6 +200,69 @@ fun HomeScreen(
                         )
                     }
                 }
+            }
+        }
+
+        BeerCard {
+            CardHeader(
+                title = "Wireless ADB",
+                subtitle = when (adbState) {
+                    is AdbState.Connected -> "Connected over ${adbState.via}."
+                    AdbState.Connecting -> "Looking for adbd — approve any prompt in the headset."
+                    AdbState.NeedsPairing, AdbState.Unauthorized ->
+                        "Pair once with the headset's 6-digit code."
+                    else -> "Pair once; Rootbeer reconnects automatically after that."
+                },
+                icon = Icons.Rounded.Wifi,
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                StatusPill(
+                    text = if (adbState is AdbState.Connected) "CONNECTED" else "OFFLINE",
+                    color = if (adbState is AdbState.Connected) BeerGreen else BeerAmber,
+                )
+                if (adbState is AdbState.Connected) {
+                    Text(
+                        text = "shell uid ${adbState.shellUid}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (adbState is AdbState.Connected) {
+                    OutlinedButton(onClick = onConnectAdb) { Text("Reconnect") }
+                    OutlinedButton(onClick = onDisconnectAdb) { Text("Disconnect") }
+                } else {
+                    Button(
+                        onClick = onConnectAdb,
+                        enabled = adbState !is AdbState.Connecting,
+                    ) {
+                        Text("Connect")
+                    }
+                    OutlinedButton(
+                        onClick = onPairAdb,
+                        enabled = adbState !is AdbState.Connecting,
+                    ) {
+                        Text("Pair")
+                    }
+                }
+            }
+            if (adbState is AdbState.Error) {
+                Text(
+                    text = adbState.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BeerRed,
+                )
+            } else if (adbState !is AdbState.Connected) {
+                Text(
+                    text = "Headset: Settings → Developer → Wireless debugging → Pair device " +
+                        "with pairing code.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 

@@ -21,9 +21,22 @@ enum class Accent(val label: String) {
     ORANGE("Orange"),
 }
 
+/** Root engines shown in the Root tab. Lantern is the shipping one. */
+enum class RootMethod(val label: String, val detail: String) {
+    LANTERN("Lantern", "CVE-2026-98260 · runtime uid 0"),
+}
+
 data class AppSettings(
-    val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val accent: Accent = Accent.MAGENTA,
+    // Fresh installs start light with the blue accent.  Existing installs keep
+    // whatever theme/accent they already saved.
+    val themeMode: ThemeMode = ThemeMode.LIGHT,
+    val accent: Accent = Accent.BLUE,
+    val rootMethod: RootMethod = RootMethod.LANTERN,
+    /**
+     * One clear status on the Root tab, with the technical log folded away
+     * behind "Details". Off restores the full terminal.
+     */
+    val simpleMode: Boolean = true,
     val adbHost: String = "127.0.0.1",
     val adbPort: Int = 5555,
     val useMdns: Boolean = true,
@@ -60,8 +73,10 @@ class SettingsStore(context: Context) {
                 .getOrDefault(default)
         }
         return AppSettings(
-            themeMode = enum("theme_mode", ThemeMode.SYSTEM),
-            accent = enum("accent", Accent.MAGENTA),
+            themeMode = enum("theme_mode", ThemeMode.LIGHT),
+            accent = enum("accent", Accent.BLUE),
+            rootMethod = enum("root_method", RootMethod.LANTERN),
+            simpleMode = prefs.getBoolean("simple_mode", true),
             adbHost = prefs.getString("adb_host", "127.0.0.1") ?: "127.0.0.1",
             adbPort = prefs.getInt("adb_port", 5555).coerceIn(1, 65535),
             useMdns = prefs.getBoolean("use_mdns", true),
@@ -85,6 +100,8 @@ class SettingsStore(context: Context) {
         prefs.edit()
             .putString("theme_mode", s.themeMode.name)
             .putString("accent", s.accent.name)
+            .putString("root_method", s.rootMethod.name)
+            .putBoolean("simple_mode", s.simpleMode)
             .putString("adb_host", s.adbHost)
             .putInt("adb_port", s.adbPort)
             .putBoolean("use_mdns", s.useMdns)

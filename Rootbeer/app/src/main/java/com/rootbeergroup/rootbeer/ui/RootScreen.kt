@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import com.rootbeergroup.rootbeer.RootbeerApp
 import com.rootbeergroup.rootbeer.adb.AdbState
 import com.rootbeergroup.rootbeer.data.AppSettings
+import com.rootbeergroup.rootbeer.data.RootMethod
 import com.rootbeergroup.rootbeer.root.DeviceCheck
 import com.rootbeergroup.rootbeer.root.DeviceGate
 import com.rootbeergroup.rootbeer.root.QuestModel
@@ -87,6 +88,8 @@ fun RootScreen(
     onDownloadUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,
     onOpenApps: () -> Unit,
+    onConnectAdb: () -> Unit,
+    onPairAdb: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -95,9 +98,8 @@ fun RootScreen(
     val connected = adbState is AdbState.Connected
     val rooting = rootState.phase == RootSession.Phase.ROOTING
 
-    var showPairDialog by remember { mutableStateOf(false) }
-    var pairDialogKey by remember { mutableStateOf(0) }
     var showKernelWarning by remember { mutableStateOf(false) }
+    var showDetails by remember { mutableStateOf(!settings.simpleMode) }
     val check = DeviceGate.check(settings.questModel)
 
     fun startRoot(allowUnverifiedKernel: Boolean = false) {
@@ -112,20 +114,6 @@ fun RootScreen(
     DisposableEffect(rootState.phase, settings.keepScreenOn) {
         view.keepScreenOn = settings.keepScreenOn && rooting
         onDispose { view.keepScreenOn = false }
-    }
-
-    fun connect() {
-        scope.launch {
-            when (val result = app.adb.connect()) {
-                is AdbState.Error -> snackbarHostState.showSnackbar(result.message)
-                AdbState.NeedsPairing, AdbState.Unauthorized -> {
-                    pairDialogKey++
-                    showPairDialog = true
-                }
-                is AdbState.Connected -> app.rootSession.checkRootStatus()
-                else -> Unit
-            }
-        }
     }
 
     fun copyLogs() {
@@ -143,13 +131,16 @@ fun RootScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         RootCard(
-            settings = settings,
             adbState = adbState,
             rootState = rootState,
             check = check,
             selectedModel = settings.questModel,
             onSelectModel = { model ->
                 app.settings.update { it.copy(questModel = model) }
+            },
+            selectedMethod = settings.rootMethod,
+            onSelectMethod = { method ->
+                app.settings.update { it.copy(rootMethod = method) }
             },
             connected = connected,
             rooting = rooting,
@@ -158,11 +149,8 @@ fun RootScreen(
                 app.rootSession.reset()
                 startRoot()
             },
-            onConnect = { connect() },
-            onPair = {
-                pairDialogKey++
-                showPairDialog = true
-            },
+            onConnect = onConnectAdb,
+            onPair = onPairAdb,
             onOpenMagisk = { openMagiskApp(context) },
         )
 
@@ -186,11 +174,8 @@ fun RootScreen(
             settings = settings,
             adbState = adbState,
             connected = connected,
-            onPair = {
-                pairDialogKey++
-                showPairDialog = true
-            },
-            onConnect = { connect() },
+            onPair = onPairAdb,
+            onConnect = onConnectAdb,
             onDisconnect = { scope.launch { app.adb.disconnect() } },
             onOpenSettings = { openWirelessSettings(context) },
         )
@@ -213,6 +198,7 @@ fun RootScreen(
             }
         }
 
+        val logVisible = !settings.simpleMode || showDetails
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -220,22 +206,45 @@ fun RootScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = "Log output",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            TextButton(onClick = { copyLogs() }, enabled = rootState.logs.isNotEmpty()) {
-                Text("Copy", style = MaterialTheme.typography.labelMedium)
+            Column {
+                Text(
+                    text = if (settings.simpleMode) "Technical log" else "Log output",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (settings.simpleMode) {
+                    Text(
+                        text = "Hidden to keep the screen simple. Open it only if root fails.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Row {
+                if (settings.simpleMode && rootState.logs.isNotEmpty()) {
+                    TextButton(onClick = { showDetails = logVisible.not() }) {
+                        Text(
+                            text = if (logVisible) "Hide" else "Details",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
+                if (logVisible) {
+                    TextButton(onClick = { copyLogs() }, enabled = rootState.logs.isNotEmpty()) {
+                        Text("Copy", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
             }
         }
 
-        LogTerminal(
-            lines = rootState.logs,
-            modifier = Modifier.height(200.dp),
-            onCopy = { copyLogs() },
-        )
+        if (logVisible) {
+            LogTerminal(
+                lines = rootState.logs,
+                modifier = Modifier.height(if (settings.simpleMode) 150.dp else 200.dp),
+                onCopy = { copyLogs() },
+            )
+        }
 
         if (rootState.error != null && !rooting) {
             Text(
@@ -314,15 +323,6 @@ fun RootScreen(
             },
         )
     }
-
-    if (showPairDialog) {
-        PairDialog(
-            key = pairDialogKey,
-            onDismiss = { showPairDialog = false },
-            onPair = { code, port -> app.adb.pairWithCode(code, port) },
-            snackbarHostState = snackbarHostState,
-        )
-    }
 }
 
 private fun deviceLabel(): String {
@@ -339,12 +339,13 @@ private fun deviceLabel(): String {
 
 @Composable
 private fun RootCard(
-    settings: AppSettings,
     adbState: AdbState,
     rootState: RootSession.UiState,
     check: DeviceCheck,
     selectedModel: QuestModel,
     onSelectModel: (QuestModel) -> Unit,
+    selectedMethod: RootMethod,
+    onSelectMethod: (RootMethod) -> Unit,
     connected: Boolean,
     rooting: Boolean,
     onRoot: () -> Unit,
@@ -453,12 +454,34 @@ private fun RootCard(
                 )
             }
 
-            // The Quest 3 / 3S method switch sits directly above the Root
-            // button.  Selecting the other model is allowed, but the gate
-            // below refuses to run it on the wrong full model tag.
+            // Root method tabs.  Lantern is the shipping engine; the row is
+            // kept as tabs so a second method can be added without moving the
+            // Root button.
             if (!done) {
                 Text(
                     text = "Root method",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RootMethod.entries.forEach { method ->
+                        FilterChip(
+                            selected = selectedMethod == method,
+                            onClick = { onSelectMethod(method) },
+                            enabled = !rooting,
+                            label = { Text(method.label) },
+                        )
+                    }
+                }
+                Text(
+                    text = selectedMethod.detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+
+                Text(
+                    text = "Headset",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -732,94 +755,4 @@ private fun AdbCard(
     }
 }
 
-@Composable
-private fun PairDialog(
-    key: Int,
-    onDismiss: () -> Unit,
-    onPair: suspend (code: String, pairingPort: Int?) -> AdbState,
-    snackbarHostState: SnackbarHostState,
-) {
-    val scope = rememberCoroutineScope()
-    var code by remember(key) { mutableStateOf("") }
-    var portText by remember(key) { mutableStateOf("") }
-    var busy by remember(key) { mutableStateOf(false) }
-    var error by remember(key) { mutableStateOf<String?>(null) }
 
-    AlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text("Pair wireless ADB") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    "1. Put on the headset and open Settings → Developer → Wireless debugging.\n" +
-                        "2. Tap “Pair device with pairing code”.\n" +
-                        "3. Type the 6-digit code here. The pairing port is detected automatically.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedTextField(
-                    value = code,
-                    onValueChange = { value ->
-                        if (value.length <= 6) code = value.filter { it.isDigit() }
-                    },
-                    label = { Text("Pairing code") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = portText,
-                    onValueChange = { value ->
-                        if (value.length <= 5) portText = value.filter { it.isDigit() }
-                    },
-                    label = { Text("Pairing port (optional)") },
-                    placeholder = { Text("auto-discover") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (busy) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Text("Pairing…", style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-                error?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = ErrRed)
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = code.length >= 6 && !busy,
-                onClick = {
-                    busy = true
-                    error = null
-                    scope.launch {
-                        when (val result = onPair(code, portText.toIntOrNull())) {
-                            is AdbState.Error -> error = result.message
-                            AdbState.NeedsPairing, AdbState.Unauthorized ->
-                                error = "The headset did not accept the code. Check that the pairing dialog is still open."
-                            is AdbState.Connected -> {
-                                busy = false
-                                onDismiss()
-                                snackbarHostState.showSnackbar("Paired · ADB connected via ${result.via}")
-                            }
-                            else -> error =
-                                "Pairing finished, but ADB is not connected yet. Tap Connect."
-                        }
-                        busy = false
-                    }
-                },
-            ) {
-                Text("Pair & connect")
-            }
-        },
-        dismissButton = {
-            TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel") }
-        },
-    )
-}

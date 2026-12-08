@@ -11,11 +11,14 @@ Quest 3 / Quest 3S exploit based on **CVE-2026-98260**. Developed by the Rootbee
 
 > **PATCHED ON LATEST 2.10!** It still works on most 2.10 versions.
 
-- **Quest 3 (confirmed):** incremental `53145330026600520` and below.
-- **Quest 3S (confirmed):** `4183210015200610` and below.
+- **Quest 3:** builds from `53145330026600520` up to (but not including)
+  `5314533.3470.520`.
+- **Quest 3S:** builds from `4183210015200610` up to (but not including)
+  `4183210.02250.0610`.
 - **Fully patched:** HorizonOS `5314533.3470.520` (`53145330347000520`) on
-  Quest 3 ships the CVE-2026-98260 fix. 1.12.1 refuses to run there instead of
-  spending a boot on a plant that cannot land.
+  Quest 3 and `4183210.02250.0610` (`4183210022500610`) on Quest 3S ship the
+  CVE-2026-98260 fix. 1.12.2 refuses to run there instead of spending a boot
+  on a plant that cannot land.
 - Anything above these is patched and **cannot** be rooted unless you paid for
   **ROOTBEER-Valkyrie**, which may work on the latest versions.
 
@@ -285,7 +288,7 @@ this build, so all geometry comes from the trace, not from sysfs.
 
 ## Verified on device
 
-Last verified 2026-12-05 on serial `REDACTED`, build
+Last verified 2026-12-05 on a Quest 3, build
 `53145330026600520`:
 
 ```

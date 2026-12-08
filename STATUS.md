@@ -1,6 +1,6 @@
 # STATUS — CVE-2026-98260 on Quest 3
 
-Last verified: 2026-12-06 on device `REDACTED`.
+Last verified: 2026-12-06 on a Quest 3 test unit.
 
 ## Result
 
@@ -26,7 +26,7 @@ command execution) all succeeded after a reboot.
 
 | | |
 |---|---|
-| Device | `eureka` (Quest 3), serial `REDACTED` |
+| Device | `eureka` (Quest 3), test unit |
 | OS | HorizonOS 2.10.0 / Android 14 (`UP1A.231005.007.A1`) |
 | Build | `53145330026600520` |
 | Kernel | `5.10.252-g6deb404545b9` |
@@ -663,7 +663,7 @@ answer", and stops a stale `/system/bin` mirror from reporting false success.
 ### V1.12 artifact
 
 - `versionCode 4`, `versionName "1.12"`; built from the same release keystore
-  (`the local release keystore`).
+  (the local release keystore, never committed).
 - `dist/Rootbeer-1.12-release.apk` (signed, not debuggable, 70,606,944 bytes),
   SHA-256 `6D2F6E1F56061DAF8AD5CFCF119FB53F60C6735FDA8CAA5BFAAF47A8EB370B9B`,
   certificate SHA-256
@@ -771,3 +771,44 @@ answer", and stops a stale `/system/bin` mirror from reporting false success.
 - `/releases/latest` returns `1.12.1`; the installed app logs
   `latest=1.12.1 current=1.12.1 newer=false apk=true`, so 1.12 devices see
   the update normally.
+## 2026-12-07 V1.12.2 - simpler root UI, method tabs, Quest 3S patched block, easy wireless ADB
+
+### Simpler root UI
+
+- The Root tab now shows one status (Not rooted / Rooting / Rooted) and the
+  Root button; the technical log is collapsed behind "Details" by default.
+- A new "Simple mode" switch in Settings keeps that behaviour. It is on for
+  fresh installs and for upgrades (the key is absent on older installs, so the
+  default applies); turning it off restores the full terminal.
+- Root methods are selected with tabs directly above the Root button. Lantern
+  is the shipped method and the only entry in 1.12.2.
+- New installs start in Light theme with the Blue accent. Existing installs
+  keep their saved theme/accent because the stored preferences are unchanged.
+
+### Easy wireless ADB
+
+- Home and Root share one "Pair wireless ADB" dialog (`ui/PairDialog.kt`):
+  enter the 6-digit code, the pairing port is discovered automatically, and the
+  dialog reports the connected transport. Home also has Connect / Pair /
+  Reconnect / Disconnect buttons again.
+- The duplicate private dialog in `RootScreen` was removed; both screens now
+  use the same code path as the top-bar auto-connect.
+
+### Quest 3S patched build
+
+- `DeviceGate` now refuses Quest 3S build `4183210022500610`
+  (`4183210.02250.0610`) with the same "fully patched" message as Quest 3
+  `53145330347000520`. The 3S floor remains `4183210015200609`, so
+  `4183210015200610` still runs.
+- The gate remains an inclusive upper bound: the patched build and anything
+  newer are refused before a payload is pushed.
+
+### V1.12.2 artifact
+
+- `versionCode 6`, `versionName "1.12.2"`, same release keystore.
+- `dist/Rootbeer-1.12.2-release.apk` (signed, 71,114,972 bytes), SHA-256
+  `06062b5cd163c5916b6a95a7764680d4a49eaa5d1a603b36bb78f8070ca15792`,
+  certificate SHA-256
+  `91a32341965a65ddf08b11250cc9457c1896a2d950b26c89c383bd4b0c78e00d`.
+- Installed on the Quest 3 test unit as `versionCode 6` / `1.12.2`; launch and
+  navigation produce no `FATAL EXCEPTION` and no ANR.

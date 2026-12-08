@@ -200,7 +200,7 @@ fun SettingsScreen(
             }
 
             Text(
-                text = "Pair from the Root screen: enable Wireless debugging in the headset, tap " +
+                text = "Pair from Home or Root: enable Wireless debugging in the headset, tap " +
                     "“Pair device with pairing code”, then enter the 6-digit code. The host/port above " +
                     "are only a fallback for `adb tcpip 5555`.",
                 style = MaterialTheme.typography.bodySmall,
@@ -212,6 +212,16 @@ fun SettingsScreen(
             title = "Root behaviour",
             subtitle = "The exploit itself is unchanged from the verified Lantern build.",
         ) {
+            SettingRow(
+                title = "Simple mode",
+                description = "Keeps the Root tab to one clear status and hides the technical " +
+                    "log behind Details. On by default.",
+            ) {
+                Switch(
+                    checked = settings.simpleMode,
+                    onCheckedChange = { checked -> onUpdate { it.copy(simpleMode = checked) } },
+                )
+            }
             SettingRow(
                 title = "Soft reboot after root",
                 description = "Restarts zygote so the headset UI reloads, then opens Magisk. " +
