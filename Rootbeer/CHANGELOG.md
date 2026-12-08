@@ -1,5 +1,18 @@
 # ROOTBEER changelog
 
+## v1.2.9 — release-signed rebuild of 1.29 (versionCode 22, tag 1.29.1)
+
+- Rebuilt the 1.29 source with the Rootbeer release key. The published 1.29 APK
+  was signed with the Android debug key, so installs from the release lineage
+  (1.12, 1.12.1, 1.12.2, 1.2.2.1, 1.2.2.2) failed with
+  `INSTALL_FAILED_UPDATE_INCOMPATIBLE`.
+- Display version is `1.2.9`; the GitHub release tag is `1.29.1` so both the
+  1.29 and 1.12.2.x installs compare as older and are offered the update.
+- The updater compares `BuildConfig.RELEASE_TAG` (`1.29.1`) rather than the
+  display name, so a 1.2.9 build does not keep offering itself.
+- Includes all 1.29 root/Magisk stability fixes, Frida Magisk backend, Quick
+  Jump navigation, Root Shell, and Power & Magisk controls.
+
 ## v1.29 — root & Magisk stability fixes, easier navigation & new root tools (versionCode 21)
 
 - **New features & easier navigation**

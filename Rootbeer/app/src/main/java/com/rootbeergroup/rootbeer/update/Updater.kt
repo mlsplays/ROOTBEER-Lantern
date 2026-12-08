@@ -9,6 +9,7 @@ import android.provider.Settings
 import android.util.Log
 import com.rootbeergroup.rootbeer.core.ActivityLog
 import androidx.core.content.FileProvider
+import com.rootbeergroup.rootbeer.BuildConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -71,6 +72,14 @@ class Updater(private val context: Context, private val log: ActivityLog? = null
         context.packageManager.getPackageInfo(context.packageName, 0).versionName
     }.getOrNull().orEmpty().ifBlank { "1.0" }
 
+    /**
+     * Release tag this build was published under. It can differ from
+     * [currentVersion] (the display name), so OTA compares against the tag;
+     * otherwise a 1.2.9 build from tag 1.29.1 would keep offering itself.
+     */
+    fun currentRelease(): String =
+        BuildConfig.RELEASE_TAG.ifBlank { currentVersion() }
+
     /** Checks GitHub. Safe to call on every app open; a no-op while one runs. */
     fun check() {
         if (!busy.compareAndSet(false, true)) return
@@ -79,15 +88,16 @@ class Updater(private val context: Context, private val log: ActivityLog? = null
             try {
                 val release = fetchLatestRelease()
                 val latest = release.version
-                val current = currentVersion()
+                val display = currentVersion()
+                val current = currentRelease()
                 Log.i(
                     TAG,
-                    "check: latest=$latest current=$current newer=${isNewer(latest, current)} " +
-                        "apk=${release.apkUrl != null}",
+                    "check: latest=$latest current=$current (display=$display) " +
+                        "newer=${isNewer(latest, current)} apk=${release.apkUrl != null}",
                 )
                 if (!isNewer(latest, current)) {
-                    _state.value = State.UpToDate(current, latest)
-                    log?.record("UPDATE", "No update available", "current=$current latest=$latest")
+                    _state.value = State.UpToDate(display, latest)
+                    log?.record("UPDATE", "No update available", "current=$display latest=$latest")
                 } else if (release.apkUrl == null) {
                     _state.value = State.Error(
                         "Release ${release.version} has no APK asset yet. Try again in a minute."

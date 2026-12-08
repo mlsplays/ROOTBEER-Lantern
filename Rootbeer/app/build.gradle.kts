@@ -39,8 +39,12 @@ android {
         applicationId = "com.rootbeergroup.rootbeer"
         minSdk = 30
         targetSdk = 34
-        versionCode = 21
-        versionName = "1.29"
+        versionCode = 22
+        // Display version requested for this hotfix. The release tag stays
+        // numerically above 1.29 so both the 1.29 and 1.12.2.x installs are
+        // offered the update; the updater compares RELEASE_TAG, not this.
+        versionName = "1.2.9"
+        buildConfigField("String", "RELEASE_TAG", "\"1.29.1\"")
         buildConfigField("String", "OPENROUTER_API_KEY", "\"$openRouterKeyLiteral\"")
     }
 
