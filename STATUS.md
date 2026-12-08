@@ -681,3 +681,18 @@ answer", and stops a stale `/system/bin` mirror from reporting false success.
 - Known boundary: a sideloaded collaborator 1.28 build reports a higher
   `versionName`, so OTA correctly does not offer this 1.12 downgrade. Users on
   the published 1.11 channel update normally.
+
+### V1.12 publication
+
+- Committed on `release/1.12` (`58bbd82`, tag `1.12`) and published:
+  <https://github.com/mlsplays/ROOTBEER-Lantern/releases/tag/1.12>.
+- GitHub reports the asset as `Rootbeer-1.12-release.apk`, 70,606,944 bytes,
+  digest `sha256:6d2f6e1f56061daf8ad5cfcf119fb53f60c6735fda8caa5bfaaf47a8eb370b9b`,
+  matching the locally built APK. `/releases/latest` returns `1.12`, and the
+  installed app logs `latest=1.12 current=1.12 newer=false`.
+- Silent-install command verified on the Quest 3 after re-running the payload:
+  the detached `rb_su -c "/system/bin/pm install -r -d --user 0 ..."` returned
+  `Success` with exit 0 and updated the installed package timestamp. This is
+  the exact command `RootInstaller` sends over the app's ADB connection.
+- `dist/` is a local artifact directory and is not committed; the APK lives on
+  the release page.
