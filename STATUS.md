@@ -719,3 +719,23 @@ caught a path mismatch that would have made the supervisor a no-op
 (`session.sh` looked for `rootbeer_guard.sh`, while the APK pushes `guard.sh`);
 the path is fixed and covered by `PayloadLayoutTest`. On-device confirmation of
 the full supervisor and the Frida launcher still needs a 3 and a 3S run.
+
+## Release 1.2.3 (2026-12-08)
+
+- Root-first navigation: fixed three-tab bottom bar (Root, Rooty, Superuser
+  apps); the Root tab is the Lantern root screen with the wireless ADB
+  connect / pair / disconnect controls inline. No automatic rail switch.
+- Built on the 1.30 source (silent root/ADB OTA installer, versionCode
+  downgrade checks, RELEASE_TAG tracking); display versionName 1.2.3,
+  versionCode 24, tag 1.2.3, signed with the Rootbeer release key.
+- Verified on Quest 3 2G0YC1ZF870PVN: installs over 1.2.2.2 and over the
+  previous 1.2.3 build; UI shows Root/Rooty/Superuser with Wireless ADB on
+  the first screen; updater logs latest=1.2.3 current=1.2.3 newer=false;
+  root reports magiskd 8791, Permissive.
+- Known OTA limitation: the 1.2.3 tag sorts below 1.12.2.2, so older installs
+  are not offered it by the in-app updater; manual install required.
+- APK: Rootbeer-1.2.3-release.apk, 71,643,405 bytes, SHA-256
+  8140f56c07f5c4c15d86e4a1f575e3f726c897ee42ece8fd4696cd3ed1664cf4.
+- The upstream 1.30 APK was debug-signed (CN=Android Debug) and could not
+  install over release builds; its release was removed. The source was merged
+  into this build.
