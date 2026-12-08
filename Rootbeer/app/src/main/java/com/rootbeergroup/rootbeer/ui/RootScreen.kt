@@ -39,6 +39,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -67,6 +68,9 @@ import androidx.compose.ui.unit.dp
 import com.rootbeergroup.rootbeer.RootbeerApp
 import com.rootbeergroup.rootbeer.adb.AdbState
 import com.rootbeergroup.rootbeer.data.AppSettings
+import com.rootbeergroup.rootbeer.root.DeviceCheck
+import com.rootbeergroup.rootbeer.root.DeviceGate
+import com.rootbeergroup.rootbeer.root.QuestModel
 import com.rootbeergroup.rootbeer.root.RootSession
 import com.rootbeergroup.rootbeer.update.Updater
 import kotlinx.coroutines.launch
@@ -93,6 +97,17 @@ fun RootScreen(
 
     var showPairDialog by remember { mutableStateOf(false) }
     var pairDialogKey by remember { mutableStateOf(0) }
+    var showKernelWarning by remember { mutableStateOf(false) }
+    val check = DeviceGate.check(settings.questModel)
+
+    fun startRoot(allowUnverifiedKernel: Boolean = false) {
+        if (!check.ok) return
+        if (!check.kernelVerified && !allowUnverifiedKernel) {
+            showKernelWarning = true
+        } else {
+            app.rootSession.start(allowUnverifiedKernel = allowUnverifiedKernel)
+        }
+    }
 
     DisposableEffect(rootState.phase, settings.keepScreenOn) {
         view.keepScreenOn = settings.keepScreenOn && rooting
@@ -131,12 +146,17 @@ fun RootScreen(
             settings = settings,
             adbState = adbState,
             rootState = rootState,
+            check = check,
+            selectedModel = settings.questModel,
+            onSelectModel = { model ->
+                app.settings.update { it.copy(questModel = model) }
+            },
             connected = connected,
             rooting = rooting,
-            onRoot = { app.rootSession.start() },
+            onRoot = { startRoot() },
             onRetry = {
                 app.rootSession.reset()
-                app.rootSession.start()
+                startRoot()
             },
             onConnect = { connect() },
             onPair = {
@@ -266,6 +286,35 @@ fun RootScreen(
         )
     }
 
+    if (showKernelWarning) {
+        AlertDialog(
+            onDismissRequest = { showKernelWarning = false },
+            title = { Text("Unverified kernel") },
+            text = {
+                Text(
+                    "This headset runs kernel " +
+                        "${check.kernel.ifBlank { "unknown" }}, which Rootbeer has not " +
+                        "calibrated. The exploit can fail or reboot the headset. " +
+                        "Continue anyway?",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showKernelWarning = false
+                        app.rootSession.start(allowUnverifiedKernel = true)
+                    },
+                ) {
+                    Text("Continue anyway")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showKernelWarning = false }) { Text("Cancel") }
+            },
+        )
+    }
+
     if (showPairDialog) {
         PairDialog(
             key = pairDialogKey,
@@ -293,6 +342,9 @@ private fun RootCard(
     settings: AppSettings,
     adbState: AdbState,
     rootState: RootSession.UiState,
+    check: DeviceCheck,
+    selectedModel: QuestModel,
+    onSelectModel: (QuestModel) -> Unit,
     connected: Boolean,
     rooting: Boolean,
     onRoot: () -> Unit,
@@ -401,6 +453,33 @@ private fun RootCard(
                 )
             }
 
+            // The Quest 3 / 3S method switch sits directly above the Root
+            // button.  Selecting the other model is allowed, but the gate
+            // below refuses to run it on the wrong full model tag.
+            if (!done) {
+                Text(
+                    text = "Root method",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    QuestModel.values().forEach { model ->
+                        FilterChip(
+                            selected = selectedModel == model,
+                            onClick = { onSelectModel(model) },
+                            enabled = !rooting,
+                            label = { Text(model.label) },
+                        )
+                    }
+                }
+                Text(
+                    text = "${check.device.ifBlank { "unknown" }} · build ${check.buildLabel}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
             Spacer(Modifier.height(2.dp))
 
             when {
@@ -427,6 +506,7 @@ private fun RootCard(
                         }
                         OutlinedButton(
                             onClick = onRoot,
+                            enabled = check.ok,
                             modifier = Modifier.height(42.dp),
                             shape = CircleShape,
                         ) {
@@ -442,7 +522,7 @@ private fun RootCard(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = onRetry,
-                            enabled = connected,
+                            enabled = connected && check.ok,
                             modifier = Modifier
                                 .widthIn(min = 132.dp)
                                 .height(42.dp),
@@ -461,7 +541,7 @@ private fun RootCard(
                 else -> {
                     Button(
                         onClick = onRoot,
-                        enabled = connected && !rooting,
+                        enabled = connected && !rooting && check.ok,
                         modifier = Modifier
                             .widthIn(min = 156.dp)
                             .height(42.dp),
@@ -487,6 +567,23 @@ private fun RootCard(
                         }
                     }
                 }
+            }
+
+            if (check.problem != null && !rooting) {
+                Text(
+                    text = check.problem,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ErrRed,
+                    textAlign = TextAlign.Center,
+                )
+            } else if (!check.kernelVerified && !rooting) {
+                Text(
+                    text = "Kernel ${check.kernel.ifBlank { "unreadable" }} is not " +
+                        "calibrated. You will be asked to confirm before rooting.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = WarnAmber,
+                    textAlign = TextAlign.Center,
+                )
             }
 
             if (!connected && !rooting) {

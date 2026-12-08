@@ -1,6 +1,7 @@
 package com.rootbeergroup.rootbeer.data
 
 import android.content.Context
+import com.rootbeergroup.rootbeer.root.QuestModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,6 +31,12 @@ data class AppSettings(
     val softReboot: Boolean = true,
     val openMagisk: Boolean = true,
     val keepScreenOn: Boolean = true,
+    /**
+     * Quest 3 / Quest 3S method switch. Defaults to the tag this app is
+     * running on; the pre-flight gate still refuses a selection that does not
+     * match `ro.product.device`.
+     */
+    val questModel: QuestModel = QuestModel.detected() ?: QuestModel.QUEST3,
 )
 
 class SettingsStore(context: Context) {
@@ -62,6 +69,9 @@ class SettingsStore(context: Context) {
             softReboot = prefs.getBoolean("soft_reboot", true),
             openMagisk = prefs.getBoolean("open_magisk", true),
             keepScreenOn = prefs.getBoolean("keep_screen_on", true),
+            questModel = QuestModel.named(prefs.getString("quest_model", null))
+                ?: QuestModel.detected()
+                ?: QuestModel.QUEST3,
         )
     }
 
@@ -82,6 +92,7 @@ class SettingsStore(context: Context) {
             .putBoolean("soft_reboot", s.softReboot)
             .putBoolean("open_magisk", s.openMagisk)
             .putBoolean("keep_screen_on", s.keepScreenOn)
+            .putString("quest_model", s.questModel.name)
             .apply()
     }
 }

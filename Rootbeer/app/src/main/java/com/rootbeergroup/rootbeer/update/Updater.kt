@@ -3,6 +3,7 @@ package com.rootbeergroup.rootbeer.update
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
@@ -21,6 +22,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -30,11 +32,17 @@ import java.util.concurrent.atomic.AtomicBoolean
  * The release page is the source of truth: a newer `tag_name`/`name` than the
  * installed `versionName`, together with an `.apk` asset, means an update is
  * available. The APK is downloaded into the app cache, checked for the right
- * package name, then handed to Android's package installer through a
- * FileProvider. Android itself refuses the install if the signing key differs,
- * so the app can never be "updated" to a foreign build.
+ * package name and for the same release signing certificate, then installed.
+ * When a root backend is present the install goes through it silently (no
+ * package-installer prompt); without root the APK is handed to Android's
+ * installer through a FileProvider.  The platform would refuse a foreign
+ * signing key anyway, and the check here catches it before the prompt.
  */
-class Updater(private val context: Context) {
+class Updater(
+    private val context: Context,
+    adb: com.rootbeergroup.rootbeer.adb.AdbController,
+) {
+    private val rootInstaller = RootInstaller(adb)
 
     sealed interface State {
         data object Idle : State
@@ -54,7 +62,14 @@ class Updater(private val context: Context) {
             val progress: Float
                 get() = if (total > 0) (copied.toFloat() / total).coerceIn(0f, 1f) else 0f
         }
-        data class Ready(val version: String, val apk: File) : State
+        data class Ready(
+            val version: String,
+            val apk: File,
+            /** Set after a silent root install failed; the prompt is the fallback. */
+            val silentError: String? = null,
+        ) : State
+        data class Installing(val version: String) : State
+        data class Installed(val version: String) : State
         data class Error(val message: String) : State
     }
 
@@ -153,7 +168,26 @@ class Updater(private val context: Context) {
 
                 verifyPackage(apk)
                 Log.i(TAG, "downloaded V${available.version} (${apk.length()} bytes)")
-                _state.value = State.Ready(available.version, apk)
+
+                // Root is present on most rooted headsets.  Install through
+                // it immediately so the user never sees Android's installer
+                // prompt; only fall back to the prompt when no backend runs.
+                if (rootInstaller.availableBackend() == null) {
+                    _state.value = State.Ready(available.version, apk)
+                } else {
+                    _state.value = State.Installing(available.version)
+                    val error = rootInstaller.install(apk)
+                    _state.value = if (error == null) {
+                        State.Installed(available.version)
+                    } else {
+                        Log.w(TAG, "root install failed: $error")
+                        State.Ready(
+                            version = available.version,
+                            apk = apk,
+                            silentError = error,
+                        )
+                    }
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "update download failed", e)
                 _state.value = State.Error(describe(e))
@@ -170,6 +204,10 @@ class Updater(private val context: Context) {
      */
     fun install(): InstallResult {
         val ready = _state.value as? State.Ready ?: return InstallResult.NOT_READY
+
+        // A silent root install is attempted automatically right after the
+        // download; reaching Ready means it did not run or did not finish, so
+        // Android's installer (with its prompt) is the correct fallback.
         if (!context.packageManager.canRequestPackageInstalls()) {
             val intent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -317,18 +355,43 @@ class Updater(private val context: Context) {
         }
 
     /**
-     * Refuses an APK that is not the same package. Signature compatibility is
-     * enforced by the platform installer itself.
+     * Refuses an APK that is not the same package or was not signed with the
+     * release key this installation uses.  Android also enforces this during
+     * the install, but checking here means the updater reports a clear error
+     * instead of downloading and then failing at the installer prompt.
      */
     private fun verifyPackage(apk: File) {
         val flags = PackageManager.GET_SIGNING_CERTIFICATES
-        val info = context.packageManager.getPackageArchiveInfo(apk.absolutePath, flags)
+        val pm = context.packageManager
+        val info = pm.getPackageArchiveInfo(apk.absolutePath, flags)
             ?: throw IOException("The downloaded file is not a valid APK")
         if (info.packageName != context.packageName) {
             throw IOException(
                 "The downloaded APK belongs to ${info.packageName}, not ${context.packageName}"
             )
         }
+
+        val expected = signerDigests(
+            runCatching { pm.getPackageInfo(context.packageName, flags) }.getOrNull()
+        )
+        val actual = signerDigests(info)
+        if (expected.isEmpty() || actual.isEmpty()) {
+            throw IOException("Could not read the APK signing certificate")
+        }
+        if (expected != actual) {
+            throw IOException(
+                "The update was not signed with Rootbeer's release key; refusing to install it"
+            )
+        }
+    }
+
+    /** SHA-256 of every current signer certificate, as a comparable set. */
+    private fun signerDigests(info: PackageInfo?): Set<String> {
+        val signing = info?.signingInfo ?: return emptySet()
+        return signing.apkContentsSigners.filterNotNull().map { cert ->
+            val digest = MessageDigest.getInstance("SHA-256").digest(cert.toByteArray())
+            digest.joinToString("") { "%02x".format(it) }
+        }.toSet()
     }
 
     private fun describe(e: Exception): String {

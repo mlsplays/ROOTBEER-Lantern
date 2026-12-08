@@ -156,9 +156,19 @@ fun UpdateStatus(
 
             is Updater.State.Ready -> {
                 Text(
-                    text = "V${state.version} is downloaded and ready to install.",
+                    text = if (state.silentError == null) {
+                        "V${state.version} is downloaded and ready to install."
+                    } else {
+                        "V${state.version} is downloaded, but the silent root install " +
+                            "did not finish: ${state.silentError}"
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
+                    color = if (state.silentError == null) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        WarnAmber
+                    },
                 )
                 Button(onClick = onInstall, shape = CircleShape) {
                     Icon(
@@ -167,13 +177,52 @@ fun UpdateStatus(
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("Install update")
+                    Text(if (state.silentError == null) "Install update" else "Install with Android")
                 }
                 Text(
-                    text = "Android will ask you to confirm. The app restarts after the install.",
+                    text = if (state.silentError == null) {
+                        "Root is not available, so Android will ask you to confirm. " +
+                            "The app restarts after the install."
+                    } else {
+                        "Android will ask you to confirm. The app restarts after the install."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+
+            is Updater.State.Installing -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text(
+                        text = "Installing V${state.version} through root. " +
+                            "No prompt is needed.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            is Updater.State.Installed -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = OkGreen,
+                        modifier = Modifier.size(17.dp),
+                    )
+                    Text(
+                        text = "V${state.version} installed. Rootbeer restarts on its own.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
             is Updater.State.Error -> {

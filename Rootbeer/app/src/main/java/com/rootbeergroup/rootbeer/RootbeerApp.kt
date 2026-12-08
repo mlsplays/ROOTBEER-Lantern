@@ -24,6 +24,6 @@ class RootbeerApp : Application() {
         settings = SettingsStore(this)
         adb = AdbController(this, settings)
         rootSession = RootSession(this, adb, settings)
-        updater = Updater(this)
+        updater = Updater(this, adb)
     }
 }

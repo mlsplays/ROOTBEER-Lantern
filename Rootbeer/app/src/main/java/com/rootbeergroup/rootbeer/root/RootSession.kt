@@ -49,9 +49,16 @@ class RootSession(
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     private var job: Job? = null
+    private var allowUnverifiedKernel = false
 
-    fun start() {
+    /**
+     * [allowUnverifiedKernel] is only true after the root screen showed the
+     * kernel warning and the user accepted it.  The payload still refuses an
+     * unverified kernel unless it receives the matching environment flag.
+     */
+    fun start(allowUnverifiedKernel: Boolean = false) {
         if (job?.isActive == true) return
+        this.allowUnverifiedKernel = allowUnverifiedKernel
         job = scope.launch {
             val finished = withTimeoutOrNull(FLOW_TIMEOUT_MS) { execute() }
             if (finished == null) {
@@ -300,8 +307,34 @@ class RootSession(
         _state.value = UiState(phase = Phase.ROOTING)
         try {
             val s = settings.state.value
+            val check = DeviceGate.check(s.questModel)
             log("INFO", "Rootbeer engine ${appVersion()} — CVE-2026-98260")
-            log("INFO", "Target: ${Build.MODEL} (${Build.DEVICE}) · API ${Build.VERSION.SDK_INT}")
+            log(
+                "INFO",
+                "Target: ${Build.MODEL} (${check.device}) · build ${check.buildLabel} · " +
+                    "API ${Build.VERSION.SDK_INT}"
+            )
+            log(
+                "INFO",
+                "Kernel: ${check.kernel.ifBlank { "unreadable" }} · " +
+                    if (check.kernelVerified) "calibrated" else "unverified"
+            )
+            check.problem?.let { throw RootFailure(it) }
+            if (check.kernelVerified) {
+                log("OK", "Kernel matches the calibrated 2.10 image")
+            } else if (!allowUnverifiedKernel) {
+                throw RootFailure(
+                    "Kernel ${check.kernel.ifBlank { "unknown" }} is not verified. " +
+                        "Confirm the kernel warning to continue; an uncalibrated kernel " +
+                        "can fail or reboot the headset."
+                )
+            } else {
+                log(
+                    "WARN",
+                    "KERNEL_UNVERIFIED: ${check.kernel.ifBlank { "unknown" }} — " +
+                        "continuing after the user acknowledged the risk"
+                )
+            }
 
             var adbState = adb.state.value
             if (adbState !is AdbState.Connected) {
@@ -328,7 +361,23 @@ class RootSession(
             } else {
                 _state.update { it.copy(progress = "Staging payload…") }
                 val payload = stagePayload()
+                val selectedAsset = s.questModel.asset
                 for ((index, file) in payload.withIndex()) {
+                    // Never push the legacy `timer` asset (and do not let the
+                    // unselected model's binary reach the headset).  Exactly
+                    // one Lantern binary becomes /data/local/tmp/timer; the
+                    // payload repeats the full-tag check before tracefs.
+                    if (file.name == "timer") continue
+                    if (file.name == "Lantern-3" || file.name == "Lantern-3s") {
+                        if (file.name != selectedAsset) continue
+                        log(
+                            "EXEC",
+                            "Push ${file.name} → timer (${size(file.length())}) " +
+                                "[${index + 1}/${payload.size}]"
+                        )
+                        adb.push(file, "/data/local/tmp/timer")
+                        continue
+                    }
                     log("EXEC", "Push ${file.name} (${size(file.length())}) [${index + 1}/${payload.size}]")
                     adb.push(file, "/data/local/tmp/${file.name}")
                 }
@@ -695,8 +744,16 @@ class RootSession(
         // park while holding a failed-plant zombie). Keep the shell alive for a
         // moment so setsid() has definitely completed before adbd tears the
         // group down. Never kill the parked timer afterwards.
+        val kernelAck =
+            if (allowUnverifiedKernel &&
+                !DeviceGate.check(settings.state.value.questModel).kernelVerified
+            ) {
+                "RB_ACCEPT_UNVERIFIED_KERNEL=1 "
+            } else {
+                ""
+            }
         val started = adb.shell(
-            "setsid /data/local/tmp/timer caps run /data/local/tmp/session.sh " +
+            "${kernelAck}setsid /data/local/tmp/timer caps run /data/local/tmp/session.sh " +
                 ">/data/local/tmp/rootbeer_exploit.log 2>&1 < /dev/null & " +
                 "sleep 2; echo started:$!"
         ).output.trim()
@@ -883,7 +940,7 @@ class RootSession(
 
     private fun appVersion(): String = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName
-    }.getOrNull().orEmpty().ifBlank { "1.11" }
+    }.getOrNull().orEmpty().ifBlank { "1.12" }
 
     private fun size(bytes: Long): String = when {
         bytes >= 1024 * 1024 -> String.format(Locale.US, "%.1f MB", bytes / 1024.0 / 1024.0)

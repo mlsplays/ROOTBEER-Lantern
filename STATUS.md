@@ -597,3 +597,87 @@ answer", and stops a stale `/system/bin` mirror from reporting false success.
   not bundled in V1.11. The device chooser was deferred so this release keeps
   the verified CVE-2026-98260 path only; it must not run the Q3S method on a
   Quest 3.
+
+## 2026-12-07 V1.12 - Quest 3 / 3S, build gate, kernel limiter, silent OTA
+
+### Two device payloads, one app
+
+- `timer_clean.c` now builds two binaries from the same source:
+  `-DTARGET_EUREKA` -> `Lantern-3` and `-DTARGET_PANTHER` -> `Lantern-3s`.
+  Only the selected model's binary is pushed, under `/data/local/tmp/timer`;
+  the other never reaches the headset. The app no longer ships a generic
+  `timer` asset, so an alphabetical asset push can no longer overwrite the
+  selected model with the Quest 3 build.
+- A required Quest 3 / Quest 3S switch sits directly above the Root button.
+  The selection persists in `SettingsStore` and defaults from
+  `ro.product.device` (`Build.DEVICE`). Root is disabled when the selection
+  does not match the headset, and the payload repeats the full-tag check
+  (`eureka` = Quest 3, `panther` = Quest 3S) before it touches tracefs.
+  Selecting Quest 3S therefore can never run the 3S method on a Quest 3.
+
+### Build gate without ADB
+
+- The app reads `Build.VERSION.INCREMENTAL` (the value of
+  `ro.build.version.incremental`) before offering Root:
+  - Quest 3 (`eureka`): `<= 53145330020900520` is refused.
+  - Quest 3S (`panther`): `<= 4183210015200609` is refused; the oldest
+    calibrated 3S build is `4183210015200610`.
+  The Quest 3 threshold cannot be applied to the 3S: every 3S incremental is
+  an order of magnitude smaller, so it would block the entire model.
+- A non-Meta device, an unknown `ro.product.device`, an unreadable
+  incremental, or a too-old build all produce the same failure text:
+  "Rootbeer's exploit is unsupported for too old an update." The payload
+  enforces the same floor with exit code 5, so bypassing the UI does not
+  bypass the check.
+
+### Kernel limiter instead of a kernel refusal
+
+- The old exact kernel-name refusal is gone. Any kernel is allowed, but an
+  uncalibrated kernel is not used silently: the root screen shows a warning
+  and requires an explicit confirmation. Only then does the app launch the
+  payload with `RB_ACCEPT_UNVERIFIED_KERNEL=1`; the payload returns exit code
+  6 otherwise. The calibrated 2.10 kernels
+  (`5.10.252-g6deb404545b9`, `5.10.252-g5f77d6a0d7d3`) skip the warning.
+  The build gate remains the primary check for old images.
+
+### OTA: same key, no installer prompt when root answers
+
+- Download verification now compares the SHA-256 of the APK's current signer
+  certificates with the installed package before installing, in addition to
+  the package-name check. Android still enforces the signature; the app now
+  fails with a clear message before showing the installer.
+- When a root backend is available, the update is installed silently through
+  the app's ADB connection (required for Root anyway). The APK is pushed to
+  `/data/local/tmp`, `pm install -r -d --user 0` runs detached with `setsid`,
+  and the exit status is polled from a file. Backend order is the prompt-free
+  Rootbeer daemon (`rb_su`) then Magisk `su`; a backend that does not answer
+  `id -u` as 0 is skipped. A stale `su` mirror is never probed while magiskd
+  is dead, and `/system/bin/su` is never touched when `rb_su` already answers.
+- Without a working root backend the update falls back to Android's package
+  installer and its confirmation prompt. The UI reports the silent-install
+  error so the fallback is not mysterious.
+- The release check still uses `/releases/latest`, with the
+  `/releases?per_page=30` fallback, and only accepts tags newer than the
+  installed `versionName`.
+
+### V1.12 artifact
+
+- `versionCode 4`, `versionName "1.12"`; built from the same release keystore
+  (`the local release keystore`).
+- `dist/Rootbeer-1.12-release.apk` (signed, not debuggable, 70,606,944 bytes),
+  SHA-256 `6D2F6E1F56061DAF8AD5CFCF119FB53F60C6735FDA8CAA5BFAAF47A8EB370B9B`,
+  certificate SHA-256
+  `91a32341965a65ddf08b11250cc9457c1896a2d950b26c89c383bd4b0c78e00d`.
+- Payload SHA-256:
+  - `Lantern-3` `97A0A50804A9525ACE5FF1730FD15C54494225AA4CAB048D5CE2459426EB4E46`
+  - `Lantern-3s` `60E0A8DA36EAF189A7D2644F5ACBE04DED0F111586A42200DA5BA51CA4B4733B`
+  - `rb_daemon` `AA2DE4222DF8448CB356B2944CC3049391020F235BE9475F7ED1F010834E8B00`
+  - `rb_su` `36CFBC196E7CDFAAF12E28BBFEA6B3DAFE58AFA5881B9898B486815E42D27B9D`
+- On-device checks: the Quest 3 (build `53145330033300520`, kernel
+  `5.10.252-g5f77d6a0d7d3`) passes the gate, `ids` identifies the timer/cred
+  slabs, and a full `caps run session.sh` reaches uid 0. In a Magisk-failed
+  boot the session used `root_backend=daemon` and `rb_su -c 'id -u'`
+  returned 0; the detached `pm install` command returned `Success`.
+- Known boundary: a sideloaded collaborator 1.28 build reports a higher
+  `versionName`, so OTA correctly does not offer this 1.12 downgrade. Users on
+  the published 1.11 channel update normally.
