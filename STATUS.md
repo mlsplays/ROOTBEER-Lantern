@@ -892,3 +892,13 @@ Release tag: `1.12.2.2`. App versionName: `1.2.2.2`, versionCode 8.
   `91a32341965a65ddf08b11250cc9457c1896a2d950b26c89c383bd4b0c78e00d`.
 - Installed on the Quest 3 test unit as versionCode 8 / 1.2.2.2; on launch it
   reported `Root is active for this boot · magiskd 8190 · Permissive`.
+### V1.2.2.2 publication
+- Tag `1.12.2.2` pushed at `4230fe6`; release published:
+  https://github.com/mlsplays/ROOTBEER-Lantern/releases/tag/1.12.2.2
+- Asset `Rootbeer-1.2.2.2-release.apk`, 71,131,416 bytes, GitHub digest
+  `sha256:78b9890027cfcec5de5f7576423d9e9a77bbdb11b25b879fd4f782d83488fe09`,
+  matching `dist/`.
+- `/releases/latest` returns `1.12.2.2`. On the installed 1.2.2.2 build the
+  updater reports `latest=1.12.2.2 current=1.12.2.2 newer=false` (no loop);
+  older builds compare their versionName against the tag and are offered the
+  update.
