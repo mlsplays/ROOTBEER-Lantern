@@ -759,3 +759,15 @@ answer", and stops a stale `/system/bin` mirror from reporting false success.
 - `versionCode 5`, `versionName "1.12.1"`, same release keystore.
 - OTA keeps using `/releases/latest`, so installed 1.12 sees 1.12.1 as an
   update once the tag is published.
+
+### V1.12.1 publication
+
+- Committed on `release/1.12` (`d18f3ac`) and tagged `1.12.1`; published:
+  <https://github.com/mlsplays/ROOTBEER-Lantern/releases/tag/1.12.1>.
+- Asset `Rootbeer-1.12.1-release.apk`, 71,098,584 bytes, digest
+  `sha256:6338697ec8d77655ec3bc92134544611a30364af9a2599ad3fe3f74caea4ba80`,
+  matching the local APK; signer is still
+  `91a32341965a65ddf08b11250cc9457c1896a2d950b26c89c383bd4b0c78e00d`.
+- `/releases/latest` returns `1.12.1`; the installed app logs
+  `latest=1.12.1 current=1.12.1 newer=false apk=true`, so 1.12 devices see
+  the update normally.
