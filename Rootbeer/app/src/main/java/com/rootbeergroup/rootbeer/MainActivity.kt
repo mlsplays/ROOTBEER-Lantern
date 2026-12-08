@@ -40,8 +40,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -79,7 +77,6 @@ import com.rootbeergroup.rootbeer.ui.HomeScreen
 import com.rootbeergroup.rootbeer.ui.ModsScreen
 import com.rootbeergroup.rootbeer.ui.OkGreen
 import com.rootbeergroup.rootbeer.ui.PowerControlsScreen
-import com.rootbeergroup.rootbeer.ui.RootHubScreen
 import com.rootbeergroup.rootbeer.ui.RootScreen
 import com.rootbeergroup.rootbeer.ui.RootShellScreen
 import com.rootbeergroup.rootbeer.ui.RootbeerTheme
@@ -119,7 +116,7 @@ class MainActivity : ComponentActivity() {
                 val context = LocalContext.current
                 val snackbarHostState = remember { SnackbarHostState() }
                 val scope = rememberCoroutineScope()
-                var dest by rememberSaveable { mutableStateOf(Dest.HOME) }
+                var dest by rememberSaveable { mutableStateOf(Dest.ROOT) }
                 var sub by rememberSaveable { mutableStateOf<Sub?>(null) }
                 var navMenuOpen by remember { mutableStateOf(false) }
                 var quickJumpOpen by remember { mutableStateOf(false) }
@@ -136,8 +133,8 @@ class MainActivity : ComponentActivity() {
                     app.updater.check()
                     if (pendingApps) {
                         pendingApps = false
-                        dest = Dest.ROOT
-                        sub = Sub.ROOT_APPS
+                        dest = Dest.APPS
+                        sub = null
                     }
                 }
 
@@ -167,8 +164,8 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                BackHandler(enabled = sub != null || dest != Dest.HOME) {
-                    if (sub != null) sub = null else dest = Dest.HOME
+                BackHandler(enabled = sub != null || dest != Dest.ROOT) {
+                    if (sub != null) sub = null else dest = Dest.ROOT
                 }
 
                 val installUpdate: () -> Unit = {
@@ -211,7 +208,6 @@ class MainActivity : ComponentActivity() {
                 }
 
                 BoxWithConstraints {
-                    val wide = maxWidth >= 720.dp
                     Scaffold(
                         containerColor = MaterialTheme.colorScheme.background,
                         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -253,9 +249,9 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 navigationIcon = {
-                                    if (sub != null || dest != Dest.HOME) {
+                                    if (sub != null || dest != Dest.ROOT) {
                                         IconButton(onClick = {
-                                            if (sub != null) sub = null else dest = Dest.HOME
+                                            if (sub != null) sub = null else dest = Dest.ROOT
                                         }) {
                                             Icon(
                                                 Icons.Rounded.ArrowBack,
@@ -298,30 +294,28 @@ class MainActivity : ComponentActivity() {
                                             contentDescription = "Quick jump",
                                         )
                                     }
-                                    if (!wide) {
-                                        Box {
-                                            IconButton(onClick = { navMenuOpen = true }) {
-                                                Icon(
-                                                    Icons.Rounded.Menu,
-                                                    contentDescription = "All screens",
+                                    Box {
+                                        IconButton(onClick = { navMenuOpen = true }) {
+                                            Icon(
+                                                Icons.Rounded.Menu,
+                                                contentDescription = "All screens",
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = navMenuOpen,
+                                            onDismissRequest = { navMenuOpen = false },
+                                        ) {
+                                            Dest.entries.forEach { entry ->
+                                                DropdownMenuItem(
+                                                    text = { Text(entry.label) },
+                                                    leadingIcon = {
+                                                        Icon(entry.icon, contentDescription = null)
+                                                    },
+                                                    onClick = {
+                                                        navMenuOpen = false
+                                                        openDestination(entry)
+                                                    },
                                                 )
-                                            }
-                                            DropdownMenu(
-                                                expanded = navMenuOpen,
-                                                onDismissRequest = { navMenuOpen = false },
-                                            ) {
-                                                Dest.entries.forEach { entry ->
-                                                    DropdownMenuItem(
-                                                        text = { Text(entry.label) },
-                                                        leadingIcon = {
-                                                            Icon(entry.icon, contentDescription = null)
-                                                        },
-                                                        onClick = {
-                                                            navMenuOpen = false
-                                                            openDestination(entry)
-                                                        },
-                                                    )
-                                                }
                                             }
                                         }
                                     }
@@ -341,66 +335,32 @@ class MainActivity : ComponentActivity() {
                             )
                         },
                         bottomBar = {
-                            if (!wide) {
-                                NavigationBar(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                ) {
-                                    Dest.primary.forEach { entry ->
-                                        NavigationBarItem(
-                                            selected = dest == entry && sub == null,
-                                            onClick = { openDestination(entry) },
-                                            icon = {
-                                                Icon(entry.icon, contentDescription = entry.label)
-                                            },
-                                            label = { Text(entry.shortLabel) },
-                                            alwaysShowLabel = true,
-                                        )
-                                    }
+                            // Easy navigation: always the same three tabs, no
+                            // automatic rail/bar switch. Root is first and is
+                            // the start page.
+                            NavigationBar(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            ) {
+                                Dest.primary.forEach { entry ->
+                                    NavigationBarItem(
+                                        selected = dest == entry && sub == null,
+                                        onClick = { openDestination(entry) },
+                                        icon = {
+                                            Icon(entry.icon, contentDescription = entry.label)
+                                        },
+                                        label = { Text(entry.shortLabel) },
+                                        alwaysShowLabel = true,
+                                    )
                                 }
                             }
                         },
                     ) { padding ->
-                        Row(
+                        Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(padding),
                         ) {
-                            if (wide) {
-                                NavigationRail(
-                                    containerColor = MaterialTheme.colorScheme.background,
-                                    header = {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.primary
-                                                .copy(alpha = 0.14f),
-                                        ) {
-                                            Text(
-                                                "RB",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(9.dp),
-                                            )
-                                        }
-                                    },
-                                ) {
-                                    Spacer(Modifier.weight(0.3f))
-                                    Dest.entries.forEach { entry ->
-                                        NavigationRailItem(
-                                            selected = dest == entry && sub == null,
-                                            onClick = { openDestination(entry) },
-                                            icon = {
-                                                Icon(entry.icon, contentDescription = entry.label)
-                                            },
-                                            label = { Text(entry.shortLabel) },
-                                            alwaysShowLabel = true,
-                                        )
-                                    }
-                                    Spacer(Modifier.weight(1f))
-                                }
-                            }
-                            Box(modifier = Modifier.fillMaxSize()) {
-                                val currentSub = sub
+                            val currentSub = sub
                                 if (currentSub != null) {
                                     when (currentSub) {
                                         Sub.ROOT_FLOW -> RootScreen(
@@ -413,7 +373,10 @@ class MainActivity : ComponentActivity() {
                                             onCheckUpdate = { app.updater.check() },
                                             onDownloadUpdate = { app.updater.download() },
                                             onInstallUpdate = installUpdate,
-                                            onOpenApps = { sub = Sub.ROOT_APPS },
+                                            onOpenApps = {
+                                                dest = Dest.APPS
+                                                sub = null
+                                            },
                                         )
                                         Sub.ROOT_APPS -> AppsScreen(
                                             app = app,
@@ -459,8 +422,8 @@ class MainActivity : ComponentActivity() {
                                                 sub = Sub.POWER
                                             },
                                             onOpenRootApps = {
-                                                dest = Dest.ROOT
-                                                sub = Sub.ROOT_APPS
+                                                dest = Dest.APPS
+                                                sub = null
                                             },
                                             onOpenCpu = {
                                                 dest = Dest.ROOT
@@ -475,16 +438,24 @@ class MainActivity : ComponentActivity() {
                                             app = app,
                                             snackbarHostState = snackbarHostState,
                                         )
-                                        Dest.ROOT -> RootHubScreen(
+                                        Dest.ROOT -> RootScreen(
                                             app = app,
                                             settings = settings,
                                             adbState = adbState,
                                             rootState = rootState,
-                                            onUpdate = { transform -> app.settings.update(transform) },
-                                            onOpenRootFlow = { sub = Sub.ROOT_FLOW },
-                                            onOpenCpu = { sub = Sub.CPU },
-                                            onOpenApps = { sub = Sub.ROOT_APPS },
-                                            onExportReport = exportReport,
+                                            snackbarHostState = snackbarHostState,
+                                            updateState = updateState,
+                                            onCheckUpdate = { app.updater.check() },
+                                            onDownloadUpdate = { app.updater.download() },
+                                            onInstallUpdate = installUpdate,
+                                            onOpenApps = {
+                                                dest = Dest.APPS
+                                                sub = null
+                                            },
+                                        )
+                                        Dest.APPS -> AppsScreen(
+                                            app = app,
+                                            snackbarHostState = snackbarHostState,
                                         )
                                         Dest.TOOLS -> ToolsScreen(
                                             app = app,
@@ -543,8 +514,8 @@ class MainActivity : ComponentActivity() {
                                                         true
                                                     }
                                                     RootyAction.ROOT_APPS -> {
-                                                        dest = Dest.ROOT
-                                                        sub = Sub.ROOT_APPS
+                                                        dest = Dest.APPS
+                                                        sub = null
                                                         true
                                                     }
                                                     RootyAction.CPU -> {
@@ -557,7 +528,7 @@ class MainActivity : ComponentActivity() {
                                                         // bypass the screen's connected gate
                                                         // or its Start button.
                                                         dest = Dest.ROOT
-                                                        sub = Sub.ROOT_FLOW
+                                                        sub = null
                                                         true
                                                     }
                                                     RootyAction.CANCEL_ROOT -> {
@@ -624,14 +595,13 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
-                    }
 
                     if (quickJumpOpen) {
                         var query by remember { mutableStateOf("") }
                         val items = remember {
                             listOf(
                                 Triple("Lantern Root", "Root exploit & wireless ADB", Icons.Rounded.Security) to {
-                                    dest = Dest.ROOT; sub = Sub.ROOT_FLOW
+                                    dest = Dest.ROOT; sub = null
                                 },
                                 Triple("Root Shell", "Run commands as root or ADB shell", Icons.Rounded.Terminal) to {
                                     dest = Dest.TOOLS; sub = Sub.ROOT_SHELL
@@ -640,7 +610,7 @@ class MainActivity : ComponentActivity() {
                                     dest = Dest.TOOLS; sub = Sub.POWER
                                 },
                                 Triple("Root Apps", "Manage Magisk superuser policies", Icons.Rounded.AdminPanelSettings) to {
-                                    dest = Dest.ROOT; sub = Sub.ROOT_APPS
+                                    dest = Dest.APPS; sub = null
                                 },
                                 Triple("CPU Governor", "Tune CPU min/max & governor", Icons.Rounded.Speed) to {
                                     dest = Dest.ROOT; sub = Sub.CPU

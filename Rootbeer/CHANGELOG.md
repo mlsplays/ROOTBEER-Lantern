@@ -1,5 +1,22 @@
 # ROOTBEER changelog
 
+## v1.2.3 — root-first navigation, 3 tabs (versionCode 24, tag 1.2.3)
+
+- Easy navigation is now fixed: the bottom bar has exactly three tabs — Root,
+  Rooty, and Superuser apps — and never switches to a rail.
+- The Root tab opens the actual Lantern root page, so the wireless ADB
+  connect / pair / disconnect controls are always on the first screen. The old
+  Root hub that hid them behind a second tap is gone from the tab.
+- Root is the start destination and the back button always returns to it.
+- Other screens (Mods, Tools, Developer, Settings, Home) stay reachable from
+  Quick Jump and the always-visible top-bar menu.
+- Built on the 1.30 source, so the silent root/ADB OTA installer, downgrade
+  handling, and `RELEASE_TAG` tracking are included.
+- The updater compares `BuildConfig.RELEASE_TAG` (`1.2.3`), so the display name
+  `1.2.3` does not cause a perpetual update prompt. Note that the `1.2.3` tag
+  sorts below the older `1.12.2.2` tag, so existing installs have to update
+  manually rather than through the in-app updater.
+
 ## v1.30 — resilient OTA updater & silent root/ADB installs (versionCode 23)
 
 - **OTA Updater & PackageManager downgrade protection**
