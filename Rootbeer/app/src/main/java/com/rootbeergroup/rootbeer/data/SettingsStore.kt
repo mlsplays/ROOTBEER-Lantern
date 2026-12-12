@@ -69,7 +69,7 @@ data class AppSettings(
     val adbPort: Int = 5555,
     val useMdns: Boolean = true,
     val autoConnect: Boolean = true,
-    val softReboot: Boolean = true,
+    val softReboot: Boolean = false,
     val openMagisk: Boolean = true,
     val keepScreenOn: Boolean = true,
     val rootPayload: RootPayload = RootPayload.AUTO,
