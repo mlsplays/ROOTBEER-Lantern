@@ -15,7 +15,7 @@ Patched builds:
 
 **53145330034700520** - Quest 3
 
-**4183210022500610** - Quest 3s
+**4183210022500610** - Quest 3s (Not in SRC only in app)
 
 Both were built December 3rd send out on December 7th.
 
