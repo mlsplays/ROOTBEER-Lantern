@@ -1,5 +1,36 @@
 # ROOTBEER changelog
 
+## Unreleased — Quest 3S build 4183210024500610 (kernel 5.10.252-g3da587732ff5)
+
+Build 2250 (commit `3bf0e8797`) moved `posix_cpu_timers_exit()` ahead of
+`exec_mmap()` in `begin_new_exec()`. That is the CVE-2026-98260 fix, so the
+timer chain cannot run on 2250 or on 2450 (commit `a42ea9967`, an empty build
+commit on top of 2250).
+
+- **New chain: CVE-2026-52910.** `reuseport_attach_prog()` still swaps
+  `reuse->prog` and destroys the old program through
+  `sk_reuseport_prog_free()` with no RCU grace period. A reader inside
+  `reuseport_select_sock()` that loaded the pointer can still call
+  `prog->bpf_func()`. The kernel is 5.10.252 (fix is in 5.10.259), so the bug
+  is present in the 2450 tree.
+- **Primitive.** The `struct bpf_prog` vmalloc page is freed lazily
+  (`free_vmap_area_noflush`), so the reader's stale TLB entry still maps the
+  physical page. A pipe write reclaims it with a forged page that is both a
+  `struct bpf_prog` and a `struct cred`. `bpf_func` is
+  `__do_sys_capset+0x1f0` (`mov x0,x20; bl commit_creds`), whose epilogue has
+  the same 0x70 frame, canary slot and shadow-call-stack pop as
+  `bpf_prog_run_save_cb.59604`, so it returns cleanly to
+  `reuseport_select_sock` with index 0. The process runs with uid 21 (the prog
+  type), then `setuid(0)` installs a real cred copied from it.
+- **KASLR** reuses the tracefs `kmem_cache_alloc` leak from the timer chain;
+  `do_timer_create+0x94`, `selinux_state` and `sysctl_perf_event_paranoid` are
+  at the same addresses as the 5f77 Quest 3S image.
+- **Gate.** `5.10.252-g3da587732ff5` is added to `SUPPORTED_KERNELS`; the
+  Quest 3S payload selects the reuseport chain by `uname -r`.
+- **Status.** Builds and symbol-verified, but not yet run on a headset. Timing
+  (`KN_TMIN`, `KN_TMAX`, `KN_STEP`, `KN_WDELAY`, `KN_ITER`) is tunable from the
+  environment because the race window was calibrated for x86, not arm64.
+
 ## v1.3.3 — preemption inside the flag update (versionCode 34, experimental)
 
 The race was never losing on aim. Both sides of it are three-instruction

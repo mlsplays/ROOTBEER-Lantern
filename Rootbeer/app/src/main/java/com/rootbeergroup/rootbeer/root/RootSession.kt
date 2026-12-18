@@ -2044,6 +2044,7 @@ class RootSession(
         val SUPPORTED_KERNELS = setOf(
             "5.10.252-g6deb404545b9",
             "5.10.252-g5f77d6a0d7d3",
+            "5.10.252-g3da587732ff5",
         )
         val PATCHED_OS_BUILDS = setOf(
             "53145330034700520", // Quest 3 Dec 2026 patched build

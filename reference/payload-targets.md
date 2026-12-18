@@ -14,6 +14,7 @@ numbers.
 | `q3_5f77_vmlinux.elf` | Quest 3 | `5.10.252-g5f77d6a0d7d3` | `53145330033300520` | `85284cb400f248d56231889d8e314a1c84a74864282c3e9894b95e8ed66331ae` |
 | `q3s_vmlinux.elf` | Quest 3S | `5.10.252-g6deb404545b9` | earlier 2.10 build | `b025e47900dab5aeb4fa2b07c68c4f40652e32fb075d6cf80731372b5516c641` |
 | `q3s_5f77_vmlinux.elf` | Quest 3S | `5.10.252-g5f77d6a0d7d3` | `4183210021300610` | `7300ac7975211782e6edb47effe59a9dcbbeeadd46231a5bdac68f0a85a00b48` |
+| `q3s_2450_vmlinux.elf` | Quest 3S | `5.10.252-g3da587732ff5` | `4183210024500610` | `0f141ab71ab0499932b2551e812d3bc16af9fdc68fbdd64455a062ced9d91e01` (kernel image at boot offset 4096) |
 
 The corresponding extracted `kernel.img` hashes:
 
@@ -91,3 +92,30 @@ releases above, and logs the OS build for diagnosis. Any other kernel exits
 To re-check a different image, repeat those commands and update the matching
 `#if` block in `timer_clean.c` plus that target's `TARGET_BUILD` and
 `TARGET_KERNEL`/`TARGET_KERNEL_ALT` values.
+
+## Quest 3S build 4183210024500610 (`5.10.252-g3da587732ff5`)
+
+Build 2250 moved `posix_cpu_timers_exit()` in front of `exec_mmap()`, which
+patches CVE-2026-98260, so this image does not use the timer chain. It uses
+CVE-2026-52910 instead. Addresses read from `q3s_2450_vmlinux.elf`
+(`vmlinux-to-elf 1.4.0` on `kernel_4096.img`, boot image kernel offset 4096):
+
+| Symbol | Address | Used for |
+|---|---|---|
+| `do_timer_create` | `0xffffffc0082bc69c` | KASLR leak site (`+0x94 = 0xffffffc0082bc730`) |
+| `selinux_state` | `0xffffffc00a9431d8` | slide proof |
+| `sysctl_perf_event_paranoid` | `0xffffffc00a6ea208` | slide proof |
+| `reuseport_select_sock` | `0xffffffc008f65994` | UAF reader |
+| `bpf_prog_run_save_cb.59604` | `0xffffffc008f65b7c` | `blr [prog+0x30]` at `+0x6c` |
+| `__do_sys_capset` | `0xffffffc0081dbdd8` | target `0xffffffc0081dbfc8` (`mov x0,x20; bl commit_creds`) |
+| `commit_creds` | `0xffffffc00820b6cc` | call target |
+| `init_cred` | `0xffffffc00a7c9d28` | cred layout proof |
+| `root_user` | `0xffffffc00a7083f8` | forged cred `user` |
+| `init_user_ns` | `0xffffffc00a8410d8` | forged cred `user_ns` |
+| `init_groups` | `0xffffffc00a7083f0` | forged cred `group_info` |
+| `.rodata` task blob | `0xffffffc009632cd4` | `{osid=0, sid=1, 0, 0, 0, 0}` for `cred.security` |
+
+SELinux is the only built-in LSM with a cred blob (`CONFIG_BPF_LSM`,
+`SECURITY_APPARMOR`, `SECURITY_YAMA`, `SECURITY_LOADPIN` all off), so
+`selinux_blob_sizes.lbs_cred` is offset 0 and `cred->security` points straight
+at the 24-byte `task_security_struct`.

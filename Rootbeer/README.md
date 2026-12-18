@@ -67,12 +67,14 @@ Two payloads ship in `assets/payload`: `Lantern-3` for the Quest 3 and
 behaviour) exposes Auto / Lantern-3 / Lantern-3s; a manual choice that
 contradicts the reported codename is rejected before anything is pushed, and
 the binary itself refuses to run on the other headset (`TARGET_MISMATCH`).
-The gate is the kernel release, not the OS incremental. Two calibrated
-profiles are accepted: `5.10.252-g6deb404545b9` and
-`5.10.252-g5f77d6a0d7d3` (the current 2.10 OTA kernel). Both were read from
-their own vmlinux; the three image addresses are identical, so one payload per
-device covers both. The OS builds seen in the field (`53145330026600520` and
-`53145330033300520` for Quest 3, `4183210021300610` for Quest 3S) are logged
+The gate is the kernel release, not the OS incremental. Three calibrated
+profiles are accepted: `5.10.252-g6deb404545b9`, `5.10.252-g5f77d6a0d7d3`
+and `5.10.252-g3da587732ff5`. All were read from their own vmlinux; the three
+image addresses are identical, so one payload per device covers all of them.
+On `5.10.252-g3da587732ff5` (Quest 3S build `4183210024500610`) the timer bug
+is fixed, so `Lantern-3s` runs its CVE-2026-52910 reuseport chain instead. The
+OS builds seen in the field (`53145330026600520` and `53145330033300520` for
+Quest 3, `4183210021300610` and `4183210024500610` for Quest 3S) are logged
 but not required. Any other kernel is refused with `KERNEL_MISMATCH` before
 tracefs, so it never runs against an uncalibrated image.
 

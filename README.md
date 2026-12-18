@@ -9,9 +9,9 @@ Quest 3 / Quest 3S exploit based on **CVE-2026-98260**. Developed by the Rootbee
 
 ## Compatibility
 
-**This exploit was recently patched!**
+**CVE-2026-98260 was recently patched in build 2250 and newer.**
 
-Patched builds:
+Patched builds for **CVE-2026-98260** (the timer chain):
 
 **53145330034700520** - Quest 3
 
@@ -19,10 +19,22 @@ Patched builds:
 
 Both were built December 3rd send out on December 7th.
 
+**New: Quest 3S build 4183210024500610, kernel `5.10.252-g3da587732ff5`.**
+Build 2250 moved `posix_cpu_timers_exit()` ahead of `exec_mmap()` in
+`begin_new_exec()`, so the timer bug (CVE-2026-98260) is fixed there and in
+2450. Build 2450 uses a different bug instead: **CVE-2026-52910**, the
+`SO_ATTACH_REUSEPORT_CBPF` use-after-free. `reuseport_attach_prog()` still
+replaces `reuse->prog` and frees the old program with no RCU grace period,
+so a reader inside `reuseport_select_sock()` can call a freed
+`struct bpf_prog`. The new chain takes that call, places a forged cred page in
+the freed vmalloc page through a pipe write (lazy vmalloc TLB), and runs
+`commit_creds()`. It is compiled into `Lantern-3s` and selected by the kernel
+gate; it has not yet been run on hardware.
+
 Each payload is calibrated per device and per kernel image. The gate compares
-`ro.product.device` and `uname -r` against **two symbol-verified kernel
-profiles** for each headset; a different kernel is refused instead of running
-against unverified addresses.
+`ro.product.device` and `uname -r` against **three symbol-verified kernel
+profiles**; a different kernel is refused instead of running against
+unverified addresses.
 
 - **Quest 3:** OS build `53145330026600520`, kernel
   `5.10.252-g6deb404545b9` is confirmed end-to-end. OS build
@@ -45,7 +57,7 @@ against unverified addresses.
 |---|---|
 | Device | Meta Quest 3 (`eureka`), 6 CPUs, ~7.94 GB RAM |
 | OS | HorizonOS 2.10.0, Android 14 (`UP1A.231005.007.A1`) |
-| Kernel | `5.10.252-g6deb404545b9` or `5.10.252-g5f77d6a0d7d3`, arm64, 4 KiB pages, 39-bit VA |
+| Kernel | `5.10.252-g6deb404545b9`, `5.10.252-g5f77d6a0d7d3` or `5.10.252-g3da587732ff5`, arm64, 4 KiB pages, 39-bit VA |
 | Result | `uid=0(root)` + `CAP_SYS_ADMIN` + **Permissive**, then runtime MagiskSU for apps |
 
 ---
@@ -73,9 +85,10 @@ binary per device:
 | `sysctl_perf_event_paranoid` | `0xffffffc00a6fa208` | `0xffffffc00a6ea208` |
 
 Both binaries check `ro.product.device` before touching tracefs. The wrong
-payload exits with `TARGET_MISMATCH` and does not trace, spray or write. The
-kernel gate accepts exactly the calibrated releases (`5.10.252-g6deb404545b9`
-and `5.10.252-g5f77d6a0d7d3`); the OS incremental is logged but not required.
+payload exits with `TARGET_MISMATCH` and does not trace, spray or write. The kernel gate accepts exactly the calibrated releases (`5.10.252-g6deb404545b9`,
+`5.10.252-g5f77d6a0d7d3` and `5.10.252-g3da587732ff5`); the OS incremental is
+logged but not required. On `5.10.252-g3da587732ff5` the Quest 3S payload runs
+the CVE-2026-52910 reuseport chain instead of the timer chain.
 A different kernel logs `KERNEL_MISMATCH` and exits 5 before tracefs. It does
 not run an exploit against an uncalibrated kernel. `bin/timer` remains as a
 Quest 3 alias for old scripts.
