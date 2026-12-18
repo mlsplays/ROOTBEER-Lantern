@@ -728,7 +728,7 @@ the full supervisor and the Frida launcher still needs a 3 and a 3S run.
 - Built on the 1.30 source (silent root/ADB OTA installer, versionCode
   downgrade checks, RELEASE_TAG tracking); display versionName 1.2.3,
   versionCode 24, tag 1.2.3, signed with the Rootbeer release key.
-- Verified on Quest 3 2G0YC1ZF870PVN: installs over 1.2.2.2 and over the
+- Verified on Quest 3 [serial redacted]: installs over 1.2.2.2 and over the
   previous 1.2.3 build; UI shows Root/Rooty/Superuser with Wireless ADB on
   the first screen; updater logs latest=1.2.3 current=1.2.3 newer=false;
   root reports magiskd 8791, Permissive.
@@ -758,7 +758,7 @@ the full supervisor and the Frida launcher still needs a 3 and a 3S run.
 - Root-tab shortcuts: the top-bar ROOTED/ADB chips and Home's root action open
   the Root tab instead of a sub-page; Rooty's Restart Magisk Manager checks the
   ADB exit code instead of always reporting success.
-- Verified on Quest 3 2G0YC1ZF870PVN: installs in place over 1.2.3, display
+- Verified on Quest 3 [serial redacted]: installs in place over 1.2.3, display
   version 1.2.4, three tabs Root/Rooty/Superuser, the top-bar ROOTED chip
   returns to Root, the updater logs bestWithApk=1.2.3 with newer=false for
   1.2.4, and root reports magiskd 8791, Permissive.
