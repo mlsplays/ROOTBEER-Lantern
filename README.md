@@ -1,4 +1,4 @@
-
+# this is no signal speaking, this has been currently patched since december 7th builds for quest 3 and 3s, but dont worry, theres more stuff coming in store for yall
 # Lantern Root
 
 Quest 3 / Quest 3S exploit based on **CVE-2026-98260**. Developed by the Rootbeer group.
