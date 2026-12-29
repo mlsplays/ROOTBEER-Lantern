@@ -215,6 +215,17 @@ if [ "$MAGISK_ATTEMPT" = yes ]; then
     echo "adb_usable=1 mode=$(stat -c '%a %u:%g' /data/adb 2>/dev/null)"
   fi
 
+  # The payload writes its extract dir (.sl_magisk_extract) and stage-temp
+  # files (sl_mnt_err, sl_pm_out, ...) under /data/local/tmp. The app widens
+  # that directory to 0777, but the CLI quick-start does not, and the landed
+  # uid-0 shell has no CAP_DAC_OVERRIDE (the plant clears bits 0/1). On a
+  # fresh boot the payload therefore dies at `mkdir .sl_magisk_extract`, or
+  # at its first temp-file redirect, and never mounts /debug_ramdisk. Widen
+  # the directory here so the payload works from either entry point.
+  if [ -x /data/local/tmp/fixdir ]; then
+    /data/local/tmp/fixdir /data/local/tmp 0777 >/dev/null 2>&1 || true
+  fi
+
   echo "===== payload ====="
   # Load the su-prompt FIFO shim into magiskd (and its helpers). The shim only
   # touches paths containing "su_request_"; everything else passes through.
